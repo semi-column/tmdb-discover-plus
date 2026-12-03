@@ -8,6 +8,11 @@ import {
   throwIfRequestAborted,
 } from '../utils/requestContext.ts';
 import { createRejectedCredentials } from '../utils/rejectedCredentials.ts';
+import {
+  createCircuitBreaker,
+  shouldRecordCircuitFailure,
+  type CircuitBreaker,
+} from './common/circuitBreaker.ts';
 import { getEntryByPrefixedId } from './animeIdMap/index.ts';
 import type {
   ContentType,
@@ -68,7 +73,8 @@ const FANART_API_BASE_URL = 'https://webservice.fanart.tv/v3';
 
 const ARTWORK_CHECK_TTL_MS = LOCAL_CACHE_TTLS.ARTWORK_CHECK;
 const ARTWORK_CHECK_NEGATIVE_TTL_MS = LOCAL_CACHE_TTLS.ARTWORK_CHECK_NEGATIVE;
-const ARTWORK_CHECK_MAX_CACHE = 2000;
+// 2000 was far below one day's distinct poster URLs (~19k RPDB checks/day).
+const ARTWORK_CHECK_MAX_CACHE = 20_000;
 const ALLOWED_CHECK_HOSTS = new Set([
   'api.ratingposterdb.com',
   'api.top-streaming.stream',
@@ -97,6 +103,45 @@ function artworkCredentialScope(parsed: URL): string | null {
   return `${parsed.hostname}${parsed.pathname.slice(0, parsed.pathname.lastIndexOf('/'))}`;
 }
 type ArtworkRequestCache = Map<string, Promise<unknown>>;
+
+// Optional artwork hosts (RPDB, Fanart, TVDB, top-posters) time out 2-3% of the
+// time. When a host is clearly struggling, stop spending up to 1.5s per poster on
+// it for a minute and let callers fall back to TMDB artwork immediately.
+const artworkHostBreakers = new Map<string, CircuitBreaker>();
+
+function artworkBreaker(url: string): CircuitBreaker {
+  const host = new URL(url).hostname;
+  let breaker = artworkHostBreakers.get(host);
+  if (!breaker) {
+    breaker = createCircuitBreaker({
+      threshold: 8,
+      windowMs: 60_000,
+      cooldownMs: 60_000,
+      onOpen: () => log.warn('Artwork host circuit opened', { host }),
+    });
+    artworkHostBreakers.set(host, breaker);
+  }
+  return breaker;
+}
+
+/** fetch() guarded by the host breaker; resolves null while the host's circuit is open. */
+async function artworkFetch(url: string, init: RequestInit): Promise<Response | null> {
+  const breaker = artworkBreaker(url);
+  if (breaker.isOpen()) return null;
+  try {
+    const response = await fetch(url, init);
+    if (response.status >= 500) breaker.recordFailure();
+    else breaker.recordSuccess();
+    return response;
+  } catch (error) {
+    if (shouldRecordCircuitFailure(error)) breaker.recordFailure();
+    throw error;
+  }
+}
+
+export function resetArtworkBreakersForTests(): void {
+  artworkHostBreakers.clear();
+}
 
 function artworkRequestSignal(): AbortSignal {
   throwIfRequestAborted();
@@ -201,21 +246,23 @@ export async function checkArtworkExists(url: string): Promise<boolean> {
 
   try {
     const signal = artworkRequestSignal();
-    let response = await fetch(url, {
+    let response = await artworkFetch(url, {
       method: 'HEAD',
       signal,
       redirect: 'follow',
     });
+    if (!response) return false;
     if ([401, 405, 501].includes(response.status)) {
       // Some image endpoints authenticate/route GET but do not implement HEAD.
       // Reuse the deadline and cancel the body even if the server ignores Range.
       await response.body?.cancel();
-      response = await fetch(url, {
+      response = await artworkFetch(url, {
         method: 'GET',
         headers: { Range: 'bytes=0-1023' },
         signal,
         redirect: 'follow',
       });
+      if (!response) return false;
       await response.body?.cancel();
     }
     throwIfRequestAborted();
@@ -578,14 +625,14 @@ async function fetchTvdbJson<T>(
   if (requests.has(key)) return requests.get(key) as Promise<T | null>;
   const promise = (async () => {
     try {
-      const response = await fetch(`${TVDB_API_BASE_URL}${path}`, {
+      const response = await artworkFetch(`${TVDB_API_BASE_URL}${path}`, {
         headers: {
           authorization: `Bearer ${token}`,
           accept: 'application/json',
         },
         signal: artworkRequestSignal(),
       });
-      if (!response.ok) return null;
+      if (!response?.ok) return null;
       return (await response.json()) as T;
     } catch {
       throwIfRequestAborted();
@@ -700,7 +747,7 @@ async function fetchFanartPayload(
   if (requests.has(key)) return requests.get(key) as Promise<FanartApiPayload | null>;
   const promise = (async () => {
     try {
-      const response = await fetch(
+      const response = await artworkFetch(
         `${FANART_API_BASE_URL}/${path}?api_key=${encodeURIComponent(apiKey)}`,
         {
           headers: {
@@ -710,7 +757,7 @@ async function fetchFanartPayload(
         }
       );
 
-      if (!response.ok) return null;
+      if (!response?.ok) return null;
 
       return (await response.json()) as FanartApiPayload;
     } catch {
