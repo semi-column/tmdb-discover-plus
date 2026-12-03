@@ -1,5 +1,6 @@
 export const TIMEOUTS = {
-  REQUEST_MS: 30_000,
+  // Stremio clients give up long before 30s; fail (or serve stale) sooner instead.
+  REQUEST_MS: 15_000,
   IMDB_FETCH_MS: 10_000,
   TMDB_FETCH_MS: 10_000,
   ANILIST_FETCH_MS: 10_000,
