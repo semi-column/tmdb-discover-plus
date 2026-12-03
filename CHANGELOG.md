@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.14.8](https://github.com/semi-column/tmdb-discover-plus/compare/v2.14.7...v2.14.8) (2026-12-03)
+
+
+### Bug Fixes
+
+* give up on stuck requests after 15s instead of 30s ([5b44d5a](https://github.com/semi-column/tmdb-discover-plus/commit/5b44d5a91e376c7902c5b42b598785a962c22487))
+* keep every active user's config in the local cache ([e3d37ba](https://github.com/semi-column/tmdb-discover-plus/commit/e3d37ba03769d241eb3a796db2b549f66805378c))
+* keep one slow item from holding up catalog pages ([bbfa5f4](https://github.com/semi-column/tmdb-discover-plus/commit/bbfa5f4276396c9750306b8d8ad4112b0ab897e4))
+* let clients reuse invalid-key and invalid-catalog responses ([f65905e](https://github.com/semi-column/tmdb-discover-plus/commit/f65905e94b59996715245fc0ae39a87b5736a829))
+* load 7-day admin views without query timeouts ([5aeada9](https://github.com/semi-column/tmdb-discover-plus/commit/5aeada94e196670131023f602d7ca7ca9be46b02))
+* log rate-limit bursts once per client per minute ([f9f319d](https://github.com/semi-column/tmdb-discover-plus/commit/f9f319d94e5aef3a427dcce1c175ada793de6ba3))
+* skip struggling artwork providers instead of waiting on every poster ([41942c8](https://github.com/semi-column/tmdb-discover-plus/commit/41942c81ff1aa8ebbd98226f1683df156c945652))
+* spread cache expiry so entries written together don't refetch together ([e8e1ab7](https://github.com/semi-column/tmdb-discover-plus/commit/e8e1ab7414e759455fd9d5f9e75b2b7334bb1748))
+* stop the daily IMDb ratings refresh from stalling Redis ([37952d2](https://github.com/semi-column/tmdb-discover-plus/commit/37952d2ec8833719df06d106dcee7d90e978b398))
+
 ## [2.14.7](https://github.com/semi-column/tmdb-discover-plus/compare/v2.14.6...v2.14.7) (2026-11-09)
 
 
