@@ -64,6 +64,11 @@ import {
 } from '../utils/rateLimit.ts';
 import { withAddonWork, sendAddonWorkLimit } from '../utils/addonWork.ts';
 
+// Installs with a revoked TMDB key keep polling (7k 401s/week, mostly one client).
+// Let clients and the CDN reuse the 401 for a few minutes instead of re-asking;
+// short enough that a user who fixes their key recovers quickly.
+const INVALID_KEY_CACHE_CONTROL = 'public, max-age=300';
+
 const log = createLogger('addon');
 
 function resolveUserRegion(userConfig: UserConfig): string | null {
@@ -241,7 +246,7 @@ router.get('/:userId/manifest.json', async (req, res) => {
     if (sendAddonWorkLimit(error, res)) return;
     if (isRequestAborted()) return;
     if (tmdb.isInvalidApiKeyError(error)) {
-      res.set('Cache-Control', 'no-store');
+      res.set('Cache-Control', INVALID_KEY_CACHE_CONTROL);
       return sendError(res, 401, ErrorCodes.INVALID_API_KEY, 'Invalid TMDB API key');
     }
     log.error('Manifest error', { error });
@@ -710,17 +715,22 @@ async function handleCatalogRequest(
     if (sendAddonWorkLimit(error, res)) return;
     if (isRequestAborted()) return;
     if (tmdb.isInvalidApiKeyError(error)) {
-      res.set('Cache-Control', 'no-store');
+      res.set('Cache-Control', INVALID_KEY_CACHE_CONTROL);
       return sendError(res, 401, ErrorCodes.INVALID_API_KEY, 'Invalid TMDB API key');
     }
     if (error instanceof AppError && error.code === ErrorCodes.VALIDATION_ERROR) {
-      log.warn('Invalid catalog configuration', {
-        catalogId,
-        type,
-        classification: 'user_config',
-        code: error.code,
-        error,
-      });
+      // A saved catalog that is invalid stays invalid until the user edits it: warn
+      // once per user+error every few minutes, and let clients reuse the answer.
+      if (shouldLogError(userId, `${catalogId}:${error.message}`)) {
+        log.warn('Invalid catalog configuration', {
+          catalogId,
+          type,
+          classification: 'user_config',
+          code: error.code,
+          error,
+        });
+      }
+      res.set('Cache-Control', 'public, max-age=600');
       return sendError(res, error.statusCode, error.code, error.message);
     }
 
@@ -966,7 +976,7 @@ async function handleMetaRequest(
     if (sendAddonWorkLimit(error, res)) return;
     if (isRequestAborted()) return;
     if (tmdb.isInvalidApiKeyError(error)) {
-      res.set('Cache-Control', 'no-store');
+      res.set('Cache-Control', INVALID_KEY_CACHE_CONTROL);
       return sendError(res, 401, ErrorCodes.INVALID_API_KEY, 'Invalid TMDB API key');
     }
 

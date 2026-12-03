@@ -713,9 +713,12 @@ describe('TMDB catalog route', () => {
       const response = await request(app).get('/testuser/catalog/movie/tmdb-invalid.json');
       expect(response.status).toBe(400);
       expect(response.body.code).toBe('VALIDATION_ERROR');
+      // The config stays invalid until the user edits it, so clients may reuse the answer.
+      expect(response.headers['cache-control']).toBe('public, max-age=600');
     }
     expect(mockTmdbSpecialList).toHaveBeenCalledTimes(2);
-    expect(warnings).toHaveLength(2);
+    // Repeats of the same user+catalog error are logged once per dedup window.
+    expect(warnings).toHaveLength(1);
     for (const warning of warnings) {
       expect(warning).toMatchObject({
         classification: 'user_config',
