@@ -34,6 +34,9 @@ const PARTITIONED_TABLES = ['obs_requests', 'obs_upstream', 'obs_error_events'] 
 const ALL_TABLES = [...PARTITIONED_TABLES, 'obs_error_groups', 'obs_system_samples'];
 const LOCK_KEY = 'tdp_obs_maintenance';
 const MAX_ROWS_PER_INSERT = 2000;
+const BUSINESS_ANALYTICS_TTL_MS = 5 * 60_000;
+const LONG_RANGE_MS = 86_400_000 + 60_000;
+const LONG_RANGE_STATEMENT_TIMEOUT_MS = 90_000;
 
 interface RequestMetric extends ExactPercentiles {
   kind: 'bucket' | 'route' | 'total';
@@ -151,6 +154,18 @@ const REQUEST_COLUMNS = `ts, request_id, instance, method, route, path, status, 
 
 const CATALOGS_SQL = `CASE WHEN jsonb_typeof(data->'catalogs') = 'array' THEN data->'catalogs' ELSE '[]'::jsonb END`;
 
+/**
+ * Nearest-rank percentile from LATENCY_BUCKETS counts, computed in one aggregate
+ * pass (no sort). Returns the upper bound of the bucket holding the q-th call.
+ */
+function histogramPercentileSql(q: number): string {
+  const whens = LATENCY_BUCKETS.map(
+    (upper) =>
+      `WHEN count(*) FILTER (WHERE duration_ms <= ${upper}) >= ceil(count(*) * ${q}) THEN ${upper}`
+  );
+  return `CASE ${whens.join(' ')} ELSE ${LATENCY_BUCKETS.at(-1)} END`;
+}
+
 function dayStart(offsetDays: number, now = Date.now()): Date {
   const d = new Date(now);
   d.setUTCHours(0, 0, 0, 0);
@@ -178,7 +193,8 @@ export class PostgresHistory implements HistoryStore {
   constructor(uri: string, opts: { retentionDays: number; capMb: number; version: string }) {
     this.pool = new pg.Pool({
       connectionString: uri,
-      max: 3,
+      // 5, not 3: long admin reads must not starve the collector's inserts.
+      max: 5,
       idleTimeoutMillis: 30_000,
       statement_timeout: 20_000,
       application_name: 'tdp-observability',
@@ -187,6 +203,32 @@ export class PostgresHistory implements HistoryStore {
     this.retentionDays = opts.retentionDays;
     this.capBytes = opts.capMb > 0 ? opts.capMb * 1024 * 1024 : null;
     this.version = opts.version;
+  }
+
+  /**
+   * Query runner for admin reads. Ranges longer than a day scan millions of rows,
+   * which exceeded the pool-wide 20s statement timeout in production; give those
+   * reads (and only those) a longer budget inside a read-only transaction.
+   */
+  private reader(range: TimeRange): (sql: string, params?: unknown[]) => Promise<pg.QueryResult> {
+    if (range.to - range.from <= LONG_RANGE_MS) {
+      return (sql, params) => this.pool.query(sql, params);
+    }
+    return async (sql, params) => {
+      const client = await this.pool.connect();
+      try {
+        await client.query('BEGIN READ ONLY');
+        await client.query(`SET LOCAL statement_timeout = ${LONG_RANGE_STATEMENT_TIMEOUT_MS}`);
+        const result = await client.query(sql, params);
+        await client.query('COMMIT');
+        return result;
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw error;
+      } finally {
+        client.release();
+      }
+    };
   }
 
   isPaused(): boolean {
@@ -472,40 +514,47 @@ export class PostgresHistory implements HistoryStore {
   }
 
   async listRequests(range: TimeRange, filter: RequestFilter, limit: number) {
+    const q = this.reader(range);
     const { params, where } = this.requestWhere(range, filter);
     const sort = filter.sort ?? 'newest';
     const metric =
       sort === 'duration' ? 'duration_ms' : sort === 'upstreamCalls' ? 'upstream_calls' : '';
     const direction = sort === 'oldest' ? 'ASC' : 'DESC';
     const order = `${metric ? `${metric} DESC, ` : ''}ts ${direction}, request_id COLLATE "C" ${direction}`;
-    let cursor = '';
-    if (filter.cursor) {
-      const start = params.length;
-      params.push(filter.cursor.ts, filter.cursor.requestId);
-      if (metric) params.push(filter.cursor.value);
-      cursor = `WHERE (${metric ? `${metric}, ` : ''}ts, request_id COLLATE "C") ${sort === 'oldest' ? '>' : '<'}
-        (${metric ? `$${start + 3}::double precision, ` : ''}$${start + 1}, $${start + 2})`;
-    }
-    params.push(limit + 1);
-    const { rows: result } = await this.pool.query(
-      `WITH filtered AS MATERIALIZED (
-         SELECT ${REQUEST_COLUMNS} FROM obs_requests WHERE ${where.join(' AND ')}
-       ), page AS (SELECT * FROM filtered ${cursor} ORDER BY ${order} LIMIT $${params.length})
-       SELECT (SELECT count(*)::float FROM filtered) AS total,
-         COALESCE((SELECT json_agg(page ORDER BY ${order}) FROM page), '[]'::json) AS rows`,
+    // Count and page separately. Materializing every matching row (with its jsonb
+    // columns) just to count it timed out on 7-day ranges (~1.3M rows).
+    const countQuery = q(
+      `SELECT count(*)::float AS total FROM obs_requests WHERE ${where.join(' AND ')}`,
       params
     );
-    const page = result[0].rows as Record<string, unknown>[];
+    const pageParams = [...params];
+    const pageWhere = [...where];
+    if (filter.cursor) {
+      const start = pageParams.length;
+      pageParams.push(filter.cursor.ts, filter.cursor.requestId);
+      if (metric) pageParams.push(filter.cursor.value);
+      pageWhere.push(`(${metric ? `${metric}, ` : ''}ts, request_id COLLATE "C") ${sort === 'oldest' ? '>' : '<'}
+        (${metric ? `$${start + 3}::double precision, ` : ''}$${start + 1}, $${start + 2})`);
+    }
+    pageParams.push(limit + 1);
+    const pageQuery = q(
+      `SELECT ${REQUEST_COLUMNS} FROM obs_requests WHERE ${pageWhere.join(' AND ')}
+       ORDER BY ${order} LIMIT $${pageParams.length}`,
+      pageParams
+    );
+    const [counted, paged] = await Promise.all([countQuery, pageQuery]);
+    const page = paged.rows as Record<string, unknown>[];
     const rows = page.slice(0, limit);
     return {
       rows,
-      total: Number(result[0].total),
+      total: Number(counted.rows[0].total),
       nextCursor: page.length > limit ? encodeCursor(rows, limit, sort) : null,
     };
   }
 
   async requestFacets(range: TimeRange) {
-    const { rows } = await this.pool.query(
+    const q = this.reader(range);
+    const { rows } = await q(
       `SELECT 'route' AS facet, route AS value, sum(weight::double precision)::bigint AS count FROM obs_requests
          WHERE ts >= $1 AND ts <= $2 GROUP BY route
        UNION ALL
@@ -545,6 +594,7 @@ export class PostgresHistory implements HistoryStore {
   }
 
   async overview(range: TimeRange, slowMs: number, filter: RequestFilter = EMPTY_REQUEST_FILTER) {
+    const q = this.reader(range);
     const bucketMs = range.kind === 'm' ? 60_000 : 3_600_000;
     const histogram = [
       ...LATENCY_BUCKETS.map((upper, index) => {
@@ -565,7 +615,7 @@ export class PostgresHistory implements HistoryStore {
     // One statement gives every panel one MVCC snapshot and reads the request table only once.
     const {
       rows: [result],
-    } = await this.pool.query(
+    } = await q(
       `WITH filtered AS MATERIALIZED (
          SELECT route, status, duration_ms, weight::double precision AS weight,
            cache_hits, cache_misses, upstream_calls, user_hash,
@@ -714,30 +764,43 @@ export class PostgresHistory implements HistoryStore {
   }
 
   async groupRequests(range: TimeRange, filter: RequestFilter, by: RequestGroupColumn) {
+    const q = this.reader(range);
     const { params, where } = this.requestWhere(range, filter);
     params.push(groupSeriesBucketMs(range));
     const bucket = `$${params.length}`;
+    // A weighted window sort over every request timed out on 7-day ranges; multi-day
+    // ranges take percentiles from latency buckets in a single aggregate pass.
+    const exact = range.kind === 'm';
     // `by` comes from the REQUEST_GROUP_COLUMNS allowlist.
-    const { rows } = await this.pool.query(
+    const { rows } = await q(
       `WITH filtered AS MATERIALIZED (
          SELECT ${by}::text AS key, ts, status, duration_ms, weight::double precision AS weight,
            upstream_calls, user_hash
          FROM obs_requests WHERE ${where.join(' AND ')}
-       ), ranked AS (
+       )${
+         exact
+           ? `, ranked AS (
          SELECT *, sum(weight) OVER (PARTITION BY key ORDER BY duration_ms) AS cumulative,
            sum(weight) OVER (PARTITION BY key) AS key_total
          FROM filtered
-       ), groups AS (
+       )`
+           : ''
+       }, groups AS (
          SELECT key, sum(weight)::float AS count,
            COALESCE(sum(weight) FILTER (WHERE status >= 500), 0)::float AS errors5xx,
            COALESCE(sum(weight) FILTER (WHERE status >= 400 AND status < 500), 0)::float AS errors4xx,
            round(sum(duration_ms * weight) / sum(weight))::int AS avg_ms,
-           min(duration_ms) FILTER (WHERE cumulative >= key_total * 0.5) AS p50_ms,
+           ${
+             exact
+               ? `min(duration_ms) FILTER (WHERE cumulative >= key_total * 0.5) AS p50_ms,
            min(duration_ms) FILTER (WHERE cumulative >= key_total * 0.95) AS p95_ms,
-           min(duration_ms) FILTER (WHERE cumulative >= key_total * 0.99) AS p99_ms,
+           min(duration_ms) FILTER (WHERE cumulative >= key_total * 0.99) AS p99_ms,`
+               : `${histogramPercentileSql(0.5)} AS p50_ms, ${histogramPercentileSql(0.95)} AS p95_ms,
+           ${histogramPercentileSql(0.99)} AS p99_ms,`
+           }
            round((sum(upstream_calls * weight) / sum(weight))::numeric, 1)::float AS avg_upstream_calls,
            count(DISTINCT user_hash) FILTER (WHERE user_hash <> '')::int AS users
-         FROM ranked GROUP BY key ORDER BY count DESC LIMIT ${REQUEST_GROUP_LIMIT}
+         FROM ${exact ? 'ranked' : 'filtered'} GROUP BY key ORDER BY count DESC LIMIT ${REQUEST_GROUP_LIMIT}
        ), series AS (
          SELECT (floor(extract(epoch FROM ts) * 1000 / ${bucket})::bigint * ${bucket}) AS bucket, key,
            sum(weight)::float AS n
@@ -767,6 +830,7 @@ export class PostgresHistory implements HistoryStore {
   }
 
   async cacheStats(range: TimeRange, filter: RequestFilter, by: 'route' | 'path') {
+    const q = this.reader(range);
     const { params, where } = this.requestWhere(range, filter);
     const column = by === 'path' ? 'path' : 'route';
     params.push([...CACHE_READ_LAYERS]);
@@ -781,7 +845,7 @@ export class PostgresHistory implements HistoryStore {
       COALESCE(SUM(weight) FILTER (WHERE cache_misses > 0 AND upstream_calls > 0), 0)::float AS "missesWithUpstream"`;
     const {
       rows: [result],
-    } = await this.pool.query(
+    } = await q(
       `WITH filtered AS MATERIALIZED (
          SELECT ts, ${column}, cache_hits, cache_misses, upstream_calls, weight::double precision AS weight,
            cache_reads
@@ -839,7 +903,8 @@ export class PostgresHistory implements HistoryStore {
   }
 
   async routeStats(range: TimeRange) {
-    const { rows } = await this.pool.query(
+    const q = this.reader(range);
+    const { rows } = await q(
       `WITH ranked AS (
          SELECT *, sum(weight::double precision) OVER (PARTITION BY route ORDER BY duration_ms) AS cumulative,
            sum(weight::double precision) OVER (PARTITION BY route) AS total
@@ -924,14 +989,20 @@ export class PostgresHistory implements HistoryStore {
   }
 
   async upstreamEndpoints(range: TimeRange, provider?: string) {
+    const q = this.reader(range);
     const params: unknown[] = [new Date(range.from), new Date(range.to)];
     let extra = '';
     if (provider) {
       params.push(provider);
       extra = `AND provider = $${params.length}`;
     }
+    // Same trade-off as upstreamOverview: no per-path sort on multi-day ranges.
+    const p95 =
+      range.kind === 'm'
+        ? 'percentile_disc(0.95) WITHIN GROUP (ORDER BY duration_ms)'
+        : histogramPercentileSql(0.95);
     const [endpoints, recentErrors] = await Promise.all([
-      this.pool.query(
+      q(
         `SELECT provider, method, path, count(*) AS calls,
            count(*) FILTER (WHERE NOT cancelled AND (status = 0 OR status >= 500)) AS errors,
            count(*) FILTER (WHERE NOT cancelled AND status >= 400 AND status < 500 AND status <> 429) AS rejected,
@@ -939,13 +1010,13 @@ export class PostgresHistory implements HistoryStore {
            count(*) FILTER (WHERE NOT cancelled AND timed_out) AS timeouts,
            count(*) FILTER (WHERE cancelled) AS cancelled,
            round(avg(duration_ms))::int AS avg_ms,
-           percentile_disc(0.95) WITHIN GROUP (ORDER BY duration_ms) AS p95_ms,
+           ${p95} AS p95_ms,
            max(duration_ms) AS max_ms
          FROM obs_upstream WHERE ts >= $1 AND ts <= $2 ${extra}
          GROUP BY provider, method, path ORDER BY calls DESC LIMIT 100`,
         params
       ),
-      this.pool.query(
+      q(
         `WITH transport AS (
            SELECT ts, provider, method, path, status, duration_ms, error, request_id, cancelled FROM obs_upstream
            WHERE ts >= $1 AND ts <= $2 ${extra} AND NOT cancelled AND (status = 0 OR status >= 500)
@@ -972,7 +1043,16 @@ export class PostgresHistory implements HistoryStore {
   }
 
   async upstreamOverview(range: TimeRange) {
+    const q = this.reader(range);
     const bucketMs = range.kind === 'm' ? 60_000 : 3_600_000;
+    // Exact percentiles sort every call per provider/bucket; over multi-day ranges
+    // (~3.5M rows for 7d) that exceeded the 20s statement timeout. Long ranges use
+    // the latency histogram this query already builds and are flagged approximate.
+    const exact = range.kind === 'm';
+    const pct = (q: number, alias: string) =>
+      exact
+        ? `percentile_disc(${q}) WITHIN GROUP (ORDER BY duration_ms) AS "${alias}"`
+        : `NULL::int AS "${alias}"`;
     const histogram = [
       ...LATENCY_BUCKETS.map((upper, index) => {
         const condition = index
@@ -982,7 +1062,7 @@ export class PostgresHistory implements HistoryStore {
       }),
       `COALESCE(SUM(1) FILTER (WHERE duration_ms > ${LATENCY_BUCKETS.at(-1)}), 0)::float AS lat_${LATENCY_BUCKETS.length}`,
     ].join(',');
-    const { rows } = await this.pool.query(
+    const { rows } = await q(
       `WITH filtered AS (
          SELECT *, (floor(extract(epoch FROM ts) * 1000 / $3)::bigint * $3) AS bucket
          FROM obs_upstream WHERE ts >= $1 AND ts <= $2
@@ -995,9 +1075,7 @@ export class PostgresHistory implements HistoryStore {
          count(*) FILTER (WHERE NOT cancelled AND timed_out)::float AS timeouts,
          count(*) FILTER (WHERE cancelled)::float AS cancelled,
          COALESCE(sum(duration_ms), 0)::float AS duration,
-         percentile_disc(0.5) WITHIN GROUP (ORDER BY duration_ms) AS "p50Ms",
-         percentile_disc(0.95) WITHIN GROUP (ORDER BY duration_ms) AS "p95Ms",
-         percentile_disc(0.99) WITHIN GROUP (ORDER BY duration_ms) AS "p99Ms",
+         ${pct(0.5, 'p50Ms')}, ${pct(0.95, 'p95Ms')}, ${pct(0.99, 'p99Ms')},
          ${histogram}
        FROM filtered GROUP BY GROUPING SETS ((provider, bucket), (provider)) ORDER BY provider, bucket`,
       [new Date(range.from), new Date(range.to), bucketMs]
@@ -1016,36 +1094,42 @@ export class PostgresHistory implements HistoryStore {
           timeouts: Number(row.timeouts),
           cancelled: Number(row.cancelled),
           duration: Number(row.duration),
-          p95Ms: Number(row.p95Ms),
+          p95Ms: row.p95Ms == null ? undefined : Number(row.p95Ms),
           histogram: LATENCY_BUCKETS.map((_, index) => Number(row[`lat_${index}`])).concat(
             Number(row[`lat_${LATENCY_BUCKETS.length}`])
           ),
         })),
-      new Map(
-        rows
-          .filter((row) => row.is_total)
-          .map((row) => [
-            row.provider,
-            {
-              p50Ms: Number(row.p50Ms),
-              p95Ms: Number(row.p95Ms),
-              p99Ms: Number(row.p99Ms),
-            },
-          ])
-      )
+      !exact
+        ? undefined
+        : new Map(
+            rows
+              .filter((row) => row.is_total)
+              .map((row) => [
+                row.provider,
+                {
+                  p50Ms: Number(row.p50Ms),
+                  p95Ms: Number(row.p95Ms),
+                  p99Ms: Number(row.p99Ms),
+                },
+              ])
+          )
     );
   }
 
   async usageStats(range: TimeRange) {
+    const q = this.reader(range);
     const params = [new Date(range.from), new Date(range.to)];
     const [catalogs, daily] = await Promise.all([
-      this.pool.query(
+      q(
+        // Only the columns the aggregate needs: `SELECT *` dragged the jsonb
+        // timings/cache_reads columns through a window sort and hit the 20s timeout on 7d.
         `WITH ranked AS (
-           SELECT *, sum(weight::double precision) OVER (
-             PARTITION BY catalog_id, source, content_type ORDER BY duration_ms
-           ) AS cumulative, sum(weight::double precision) OVER (
-             PARTITION BY catalog_id, source, content_type
-           ) AS total FROM obs_requests WHERE ts >= $1 AND ts <= $2 AND resource = 'catalog'
+           SELECT catalog_id, source, content_type, user_hash, status, duration_ms, weight,
+             sum(weight::double precision) OVER (
+               PARTITION BY catalog_id, source, content_type ORDER BY duration_ms
+             ) AS cumulative, sum(weight::double precision) OVER (
+               PARTITION BY catalog_id, source, content_type
+             ) AS total FROM obs_requests WHERE ts >= $1 AND ts <= $2 AND resource = 'catalog'
          )
          SELECT catalog_id, source, content_type, sum(weight::double precision)::bigint AS requests,
            count(DISTINCT user_hash) AS users,
@@ -1056,7 +1140,7 @@ export class PostgresHistory implements HistoryStore {
          GROUP BY catalog_id, source, content_type ORDER BY requests DESC LIMIT 50`,
         params
       ),
-      this.pool.query(
+      q(
         `SELECT date_trunc('day', ts) AS day,
            count(DISTINCT user_hash) FILTER (WHERE user_hash <> '') AS users,
            sum(weight::double precision)::bigint AS requests,
@@ -1069,9 +1153,10 @@ export class PostgresHistory implements HistoryStore {
   }
 
   async systemSeries(range: TimeRange) {
+    const q = this.reader(range);
     // Downsample to ~300 points per instance.
     const stepSec = Math.max(30, Math.floor((range.to - range.from) / 1000 / 300));
-    const { rows } = await this.pool.query(
+    const { rows } = await q(
       `SELECT DISTINCT ON (instance, bucket) instance, bucket, data FROM (
          SELECT instance, data, ts, to_timestamp(floor(extract(epoch FROM ts) / $3) * $3) AS bucket
          FROM obs_system_samples WHERE ts >= $1 AND ts <= $2
@@ -1100,7 +1185,26 @@ export class PostgresHistory implements HistoryStore {
     };
   }
 
+  private businessCache: { at: number; value: Promise<Record<string, unknown>> } | null = null;
+
+  /**
+   * Whole-table JSON scans of user_configs that don't depend on the time range.
+   * They ran on every Usage page load (even 1h took ~12s) and competed for the
+   * 3-connection pool, so reuse the result for a few minutes.
+   */
   async businessAnalytics() {
+    const now = Date.now();
+    if (!this.businessCache || now - this.businessCache.at > BUSINESS_ANALYTICS_TTL_MS) {
+      const value = this.loadBusinessAnalytics();
+      this.businessCache = { at: now, value };
+      value.catch(() => {
+        if (this.businessCache?.value === value) this.businessCache = null;
+      });
+    }
+    return this.businessCache.value;
+  }
+
+  private async loadBusinessAnalytics() {
     const [summary, bySource, filterKeys, prefs, activity, market, topMarket] = await Promise.all([
       this.pool.query(
         `SELECT count(*) AS configs, count(DISTINCT api_key_id) AS api_keys,

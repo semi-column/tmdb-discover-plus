@@ -110,10 +110,51 @@ async function requireAdmin(req: Request, res: Response, next: NextFunction) {
   next();
 }
 
+// Multi-day admin views scan millions of rows. Their numbers barely move within a
+// few minutes, so reuse a result (and share one in-flight query between the
+// panels that ask for the same thing at once) instead of re-scanning.
+const LONG_RANGE_CACHE_TTL_MS = 5 * 60_000;
+const longRangeResults = new Map<string, { at: number; value: Promise<unknown> }>();
+
+function isLongRangeQuery(query: Request['query']): boolean {
+  if (query.range === '7d') return true;
+  if (query.range !== 'custom') return false;
+  return Number(query.to) - Number(query.from) > 86_400_000 + 60_000;
+}
+
+function longRangeCacheKey(req: Request): string | null {
+  // Error groups can be re-triaged (PATCH) at any time, so always read them live.
+  if (req.method !== 'GET' || req.path.startsWith('/errors')) return null;
+  // Without history, handlers answer 503 through `res` directly; nothing to share.
+  if (!getHistory()) return null;
+  if (!isLongRangeQuery(req.query)) return null;
+  const params = Object.entries(req.query)
+    .map(([k, v]) => `${k}=${String(v)}`)
+    .sort()
+    .join('&');
+  return `${req.path}?${params}`;
+}
+
+function runCached(key: string | null, compute: () => Promise<unknown>): Promise<unknown> {
+  if (!key) return compute();
+  const now = Date.now();
+  const hit = longRangeResults.get(key);
+  if (hit && now - hit.at < LONG_RANGE_CACHE_TTL_MS) return hit.value;
+  for (const [k, entry] of longRangeResults) {
+    if (now - entry.at >= LONG_RANGE_CACHE_TTL_MS) longRangeResults.delete(k);
+  }
+  const value = compute();
+  longRangeResults.set(key, { at: now, value });
+  value.catch(() => {
+    if (longRangeResults.get(key)?.value === value) longRangeResults.delete(key);
+  });
+  return value;
+}
+
 function handle(fn: (req: Request, res: Response) => Promise<unknown>) {
   return async (req: Request, res: Response) => {
     try {
-      const result = await fn(req, res);
+      const result = await runCached(longRangeCacheKey(req), () => fn(req, res));
       if (result !== undefined && !res.headersSent) res.json(result);
     } catch (err) {
       if (err instanceof RangeError) {
@@ -121,6 +162,18 @@ function handle(fn: (req: Request, res: Response) => Promise<unknown>) {
       }
       if (err instanceof AppError) {
         return sendError(res, err.statusCode, err.code, err.message);
+      }
+      // Postgres 57014 = query_canceled (statement_timeout): tell the admin what to do.
+      if ((err as { code?: unknown })?.code === '57014') {
+        log.warn('Admin query timed out', { path: req.path, range: req.query.range });
+        if (!res.headersSent)
+          sendError(
+            res,
+            503,
+            ErrorCodes.INTERNAL_ERROR,
+            'This query took too long for the selected time range. Try a shorter range or add a filter.'
+          );
+        return;
       }
       log.error('Admin endpoint failed', { path: req.path, error: err });
       if (!res.headersSent) sendError(res, 500, ErrorCodes.INTERNAL_ERROR, 'Query failed');
