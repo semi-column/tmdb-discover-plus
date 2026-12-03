@@ -127,6 +127,25 @@ export function rateLimitRedisUnavailable(req: Request): boolean {
   return !skipRateLimit(req) && createStore !== null && !rateLimitRedis?.isReady;
 }
 
+// One warning per offender+policy per minute: a single burst client produced
+// 2,000+ identical warnings in one minute and drowned out real signals.
+const RATE_LIMIT_LOG_WINDOW_MS = 60_000;
+const rateLimitLogState = new Map<string, { loggedAt: number; suppressed: number }>();
+
+export function shouldLogRateLimit(key: string, now = Date.now()): number | false {
+  const state = rateLimitLogState.get(key);
+  if (state && now - state.loggedAt < RATE_LIMIT_LOG_WINDOW_MS) {
+    state.suppressed++;
+    return false;
+  }
+  const suppressed = state?.suppressed ?? 0;
+  rateLimitLogState.delete(key);
+  if (rateLimitLogState.size >= 5_000)
+    rateLimitLogState.delete(rateLimitLogState.keys().next().value!);
+  rateLimitLogState.set(key, { loggedAt: now, suppressed: 0 });
+  return suppressed;
+}
+
 function rejectRateLimit(
   req: Request,
   res: Response,
@@ -139,13 +158,17 @@ function rejectRateLimit(
     1,
     Math.ceil(((resetTime?.getTime() ?? Date.now() + 60_000) - Date.now()) / 1000)
   );
-  log.warn('Rate limit exceeded', {
-    ip: req.ip,
-    url: req.originalUrl,
-    policy,
-    limit,
-    userIdPrefix: req.params.userId?.slice(0, 8),
-  });
+  const suppressedSinceLastLog = shouldLogRateLimit(`${policy}:${req.ip}`);
+  if (suppressedSinceLastLog !== false) {
+    log.warn('Rate limit exceeded', {
+      ip: req.ip,
+      url: req.originalUrl,
+      policy,
+      limit,
+      userIdPrefix: req.params.userId?.slice(0, 8),
+      ...(suppressedSinceLastLog ? { suppressedSinceLastLog } : {}),
+    });
+  }
   res.set('Cache-Control', 'no-store');
   res.set('Retry-After', String(retryAfter));
   res.status(429).json({ error: message, policy, retryAfter });
