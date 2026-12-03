@@ -69,6 +69,18 @@ export function classifyResult(data: unknown): CacheErrorType | null {
   }
   return null;
 }
+/**
+ * Shorten long TTLs by a random 0-10%. Entries written together (after a
+ * restart, a Redis stall, or a traffic burst) otherwise all expire in the same
+ * minute hours later, and every client refetches at once - a daily burst of
+ * upstream calls and TMDB 429s. Never lengthens a TTL; TTLs under 10 minutes stay exact.
+ */
+export function jitterTtl(ttlSeconds: number, random = Math.random): number {
+  // CACHE_TTL_JITTER=0 turns it off (rollback switch; unit tests use exact TTLs).
+  if (ttlSeconds < 600 || process.env.CACHE_TTL_JITTER === '0') return ttlSeconds;
+  return ttlSeconds - Math.floor(random() * ttlSeconds * 0.1);
+}
+
 export class CacheWrapper {
   private adapter: ICacheAdapter;
   private keyPrefix: string;
@@ -228,8 +240,9 @@ export class CacheWrapper {
       return null;
     }
   }
-  async set(key: string, value: unknown, ttlSeconds: number): Promise<void> {
+  async set(key: string, value: unknown, requestedTtlSeconds: number): Promise<void> {
     if (isRequestAborted()) return;
+    const ttlSeconds = jitterTtl(requestedTtlSeconds);
     if (value === undefined) {
       this.stats.writeValidationFailures++;
       log.warn('Cache write validation failed: undefined value', { key: key.substring(0, 80) });
