@@ -19,7 +19,8 @@ export class ConfigCache {
   private stats: { hits: number; misses: number; evictions: number; coalesced: number };
 
   constructor(options: { maxSize?: number; ttlMs?: number } = {}) {
-    this.maxSize = options.maxSize || 1000;
+    // 1000 was full in production (4k+ active users, ~30k evictions/week per pod).
+    this.maxSize = options.maxSize || 5000;
     this.ttlMs = options.ttlMs || LOCAL_CACHE_TTLS.CONFIG;
 
     /** @type {Map<string, {value: any, timestamp: number}>} */
