@@ -10,6 +10,7 @@ import { formatRuntime } from './stremioMeta.ts';
 import { generateEpisodeThumbnailUrl, isValidPosterConfig } from '../artworkService.ts';
 import * as imdb from '../imdb/index.ts';
 import { CONCURRENCY, DISPLAY, TIMEOUTS } from '../../constants.ts';
+import { forEachWithConcurrency } from '../../utils/concurrency.ts';
 import { CACHE_ERROR_TTLS, CACHE_TTLS } from '../../cacheTtls.ts';
 import {
   getRequestRemainingMs,
@@ -794,24 +795,17 @@ export async function batchGetDetails(
   const results = new Map<number, unknown>();
   const concurrency = isOpportunisticWork() ? 1 : DETAIL_CONCURRENCY;
 
-  for (let i = 0; i < tmdbIds.length; i += concurrency) {
-    throwIfRequestAborted();
-
-    const batch = tmdbIds.slice(i, i + concurrency);
-    await Promise.all(
-      batch.map(async (tmdbId) => {
-        try {
-          const details = await getDetails(apiKey, tmdbId, type, {
-            displayLanguage: options?.displayLanguage,
-          });
-          if (details) results.set(tmdbId, details);
-        } catch (err) {
-          throwIfRequestAborted();
-          logSwallowedError('tmdb-details:catalog-batch-fetch', err);
-        }
-      })
-    );
-  }
+  await forEachWithConcurrency(tmdbIds, concurrency, async (tmdbId) => {
+    try {
+      const details = await getDetails(apiKey, tmdbId, type, {
+        displayLanguage: options?.displayLanguage,
+      });
+      if (details) results.set(tmdbId, details);
+    } catch (err) {
+      throwIfRequestAborted();
+      logSwallowedError('tmdb-details:catalog-batch-fetch', err);
+    }
+  });
 
   throwIfRequestAborted();
   return results;
@@ -869,23 +863,17 @@ export async function batchGetPreviewDetails(
   const results = new Map<number, unknown>();
   const concurrency = isOpportunisticWork() ? 1 : DETAIL_CONCURRENCY;
 
-  for (let i = 0; i < tmdbIds.length; i += concurrency) {
-    throwIfRequestAborted();
-    const batch = tmdbIds.slice(i, i + concurrency);
-    await Promise.all(
-      batch.map(async (tmdbId) => {
-        try {
-          const details = await getPreviewDetails(apiKey, tmdbId, type, {
-            displayLanguage: options?.displayLanguage,
-          });
-          if (details) results.set(tmdbId, details);
-        } catch (err) {
-          throwIfRequestAborted();
-          logSwallowedError('tmdb-details:catalog-preview-batch-fetch', err);
-        }
-      })
-    );
-  }
+  await forEachWithConcurrency(tmdbIds, concurrency, async (tmdbId) => {
+    try {
+      const details = await getPreviewDetails(apiKey, tmdbId, type, {
+        displayLanguage: options?.displayLanguage,
+      });
+      if (details) results.set(tmdbId, details);
+    } catch (err) {
+      throwIfRequestAborted();
+      logSwallowedError('tmdb-details:catalog-preview-batch-fetch', err);
+    }
+  });
 
   throwIfRequestAborted();
   return results;

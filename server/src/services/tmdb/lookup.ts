@@ -1,6 +1,6 @@
 import { getCache } from '../cache/index.ts';
 import { tmdbFetch } from './client.ts';
-import { batchGetPreviewDetails } from './details.ts';
+import { getPreviewDetails } from './details.ts';
 import { createLogger } from '../../utils/logger.ts';
 import type {
   TmdbExternalIds,
@@ -9,6 +9,7 @@ import type {
   ContentType,
 } from '../../types/index.ts';
 import { CONCURRENCY } from '../../constants.ts';
+import { forEachWithConcurrency } from '../../utils/concurrency.ts';
 import { CACHE_TTLS } from '../../cacheTtls.ts';
 import { logSwallowedError } from '../../utils/helpers.ts';
 import { isOpportunisticWork, throwIfRequestAborted } from '../../utils/requestContext.ts';
@@ -62,19 +63,13 @@ export async function enrichItemsWithImdbIds(
   if (!items || !Array.isArray(items) || items.length === 0) return items;
   const concurrency = isOpportunisticWork() ? 1 : ENRICHMENT_CONCURRENCY;
 
-  for (let i = 0; i < items.length; i += concurrency) {
-    throwIfRequestAborted();
-    const batch = items.slice(i, i + concurrency);
-    await Promise.all(
-      batch.map(async (item) => {
-        if (item.imdb_id) return;
-        const ids = await getExternalIds(apiKey, item.id, type);
-        if (ids?.imdb_id) {
-          item.imdb_id = ids.imdb_id;
-        }
-      })
-    );
-  }
+  await forEachWithConcurrency(items, concurrency, async (item) => {
+    if (item.imdb_id) return;
+    const ids = await getExternalIds(apiKey, item.id, type);
+    if (ids?.imdb_id) {
+      item.imdb_id = ids.imdb_id;
+    }
+  });
 
   return items;
 }
@@ -151,21 +146,15 @@ export async function batchResolveImdbIds(
   const results = new Map<string, number>();
   const concurrency = isOpportunisticWork() ? 1 : RESOLVE_CONCURRENCY;
 
-  for (let i = 0; i < imdbIds.length; i += concurrency) {
-    throwIfRequestAborted();
-    const batch = imdbIds.slice(i, i + concurrency);
-    await Promise.all(
-      batch.map(async (imdbId) => {
-        try {
-          const found = await findByImdbId(apiKey, imdbId, type, options);
-          if (found?.tmdbId) results.set(imdbId, found.tmdbId);
-        } catch (err) {
-          throwIfRequestAborted();
-          logSwallowedError('tmdb:lookup:batch-resolve', err);
-        }
-      })
-    );
-  }
+  await forEachWithConcurrency(imdbIds, concurrency, async (imdbId) => {
+    try {
+      const found = await findByImdbId(apiKey, imdbId, type, options);
+      if (found?.tmdbId) results.set(imdbId, found.tmdbId);
+    } catch (err) {
+      throwIfRequestAborted();
+      logSwallowedError('tmdb:lookup:batch-resolve', err);
+    }
+  });
 
   return results;
 }
@@ -181,34 +170,29 @@ export async function batchResolveAndFetchDetails(
   const detailsMap = new Map<number, unknown>();
   const concurrency = isOpportunisticWork() ? 1 : RESOLVE_CONCURRENCY;
 
-  for (let i = 0; i < imdbIds.length; i += concurrency) {
-    throwIfRequestAborted();
-    const batch = imdbIds.slice(i, i + concurrency);
-
-    const batchResolved = await Promise.all(
-      batch.map(async (imdbId) => {
-        try {
-          const found = await findByImdbId(apiKey, imdbId, type, options);
-          if (found?.tmdbId) {
-            resolvedIds.set(imdbId, found.tmdbId);
-            return found.tmdbId;
-          }
-        } catch (err) {
-          throwIfRequestAborted();
-          logSwallowedError('tmdb:lookup:resolve-and-fetch', err);
-        }
-        return null;
-      })
-    );
-
-    const tmdbIds = batchResolved.filter((id): id is number => id !== null);
-    if (tmdbIds.length === 0) continue;
-
-    const batchDetails = await batchGetPreviewDetails(apiKey, tmdbIds, type, detailOptions);
-    for (const [tmdbId, details] of batchDetails) {
-      detailsMap.set(tmdbId, details);
+  // Each ID flows resolve -> details on its own, so a slow lookup never stalls
+  // the details fetches of IDs that already resolved.
+  await forEachWithConcurrency(imdbIds, concurrency, async (imdbId) => {
+    let tmdbId: number;
+    try {
+      const found = await findByImdbId(apiKey, imdbId, type, options);
+      if (!found?.tmdbId) return;
+      tmdbId = found.tmdbId;
+      resolvedIds.set(imdbId, tmdbId);
+    } catch (err) {
+      throwIfRequestAborted();
+      logSwallowedError('tmdb:lookup:resolve-and-fetch', err);
+      return;
     }
-  }
+    try {
+      const details = await getPreviewDetails(apiKey, tmdbId, type, detailOptions);
+      if (details) detailsMap.set(tmdbId, details);
+    } catch (err) {
+      throwIfRequestAborted();
+      logSwallowedError('tmdb-details:catalog-preview-batch-fetch', err);
+    }
+  });
+  throwIfRequestAborted();
 
   return { resolvedIds, detailsMap };
 }
