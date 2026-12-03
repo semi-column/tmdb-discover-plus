@@ -12,6 +12,7 @@ const UPDATE_INTERVAL_HOURS = config.imdbRatings.updateIntervalHours;
 const MIN_VOTES = config.imdbRatings.minVotes;
 const DOWNLOAD_TIMEOUT_MS = 120_000; // 2 minutes
 const WRITE_BATCH_SIZE = 10_000;
+const SCHEDULE_CHECK_MS = 60 * 60 * 1000;
 
 let adapter: IImdbRatingsAdapter | null = null;
 
@@ -62,6 +63,7 @@ async function downloadAndCacheRatings(): Promise<boolean> {
           });
           ratingsLoaded = true;
           ratingsCount = existingCount;
+          await adapter.setMeta('lastUpdate', Date.now().toString());
           return true;
         }
         log.info('IMDb dataset changed, downloading fresh copy', {
@@ -168,6 +170,21 @@ async function downloadAndCacheRatings(): Promise<boolean> {
   }
 }
 
+/**
+ * Refresh only when the shared `lastUpdate` marker is older than the interval.
+ * Unlike a per-process 24h setInterval, this does not fire at each pod's boot
+ * minute, and a refresh done by one pod (shared marker) satisfies every other pod.
+ */
+async function refreshIfDue(): Promise<void> {
+  if (!adapter) return;
+  const intervalMs = UPDATE_INTERVAL_HOURS * 60 * 60 * 1000;
+  const last = Number((await adapter.getMeta('lastUpdate').catch(() => null)) ?? 0);
+  if (Number.isFinite(last) && Date.now() - last < intervalMs) return;
+  log.info('Running scheduled IMDb ratings update...');
+  await downloadAndCacheRatings();
+  log.info('Scheduled update completed', { count: ratingsCount });
+}
+
 export async function initializeRatings(ratingsAdapter: IImdbRatingsAdapter): Promise<void> {
   adapter = ratingsAdapter;
 
@@ -181,16 +198,11 @@ export async function initializeRatings(ratingsAdapter: IImdbRatingsAdapter): Pr
 
   // Schedule periodic refresh
   if (!updateTimer) {
-    const intervalMs = UPDATE_INTERVAL_HOURS * 60 * 60 * 1000;
-    updateTimer = setInterval(async () => {
-      log.info('Running scheduled IMDb ratings update...');
-      try {
-        await downloadAndCacheRatings();
-        log.info('Scheduled update completed', { count: ratingsCount });
-      } catch (err) {
-        log.error('Scheduled update failed', { error: (err as Error).message });
-      }
-    }, intervalMs);
+    updateTimer = setInterval(() => {
+      refreshIfDue().catch((err) =>
+        log.error('Scheduled update failed', { error: (err as Error).message })
+      );
+    }, SCHEDULE_CHECK_MS);
 
     // Don't let the timer block process exit
     if (updateTimer.unref) updateTimer.unref();

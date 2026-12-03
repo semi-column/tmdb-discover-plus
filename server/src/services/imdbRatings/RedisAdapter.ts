@@ -6,7 +6,9 @@ const log = createLogger('ImdbRatings:Redis');
 
 const RATINGS_HASH = 'imdb:ratings';
 const META_PREFIX = 'imdb:meta:';
-const PIPELINE_BATCH = 10000;
+// Small HSET batches keep each Redis command short, so latency-critical traffic
+// (admission, cache, rate limits) can interleave between them.
+const PIPELINE_BATCH = 2000;
 
 export class RedisAdapter implements IImdbRatingsAdapter {
   private client: RedisClientType;
@@ -85,14 +87,16 @@ export class RedisAdapter implements IImdbRatingsAdapter {
 
   async clear(): Promise<void> {
     this._ensureReady();
-    await this.client.del(RATINGS_HASH);
+    // UNLINK frees the (very large) hash in a background thread; DEL would block Redis.
+    await this.client.unlink(RATINGS_HASH);
   }
 
   async replaceAll(entries: [string, string][]): Promise<void> {
     this._ensureReady();
     const stagingKey = `${RATINGS_HASH}:staging`;
+    const retiredKey = `${RATINGS_HASH}:retired`;
 
-    await this.client.del(stagingKey);
+    await this.client.unlink([stagingKey, retiredKey]);
 
     for (let i = 0; i < entries.length; i += PIPELINE_BATCH) {
       const batch = entries.slice(i, i + PIPELINE_BATCH);
@@ -103,7 +107,18 @@ export class RedisAdapter implements IImdbRatingsAdapter {
       await this.client.hSet(stagingKey, map);
     }
 
-    await this.client.multi().del(RATINGS_HASH).rename(stagingKey, RATINGS_HASH).exec();
+    // Never let RENAME overwrite (and synchronously free) the live hash: move it
+    // aside to an empty key first, swap staging in, then UNLINK the old copy.
+    if (await this.client.exists(RATINGS_HASH)) {
+      await this.client
+        .multi()
+        .rename(RATINGS_HASH, retiredKey)
+        .rename(stagingKey, RATINGS_HASH)
+        .exec();
+      await this.client.unlink(retiredKey);
+    } else {
+      await this.client.rename(stagingKey, RATINGS_HASH);
+    }
   }
 
   async count(): Promise<number> {
@@ -133,7 +148,7 @@ export class RedisAdapter implements IImdbRatingsAdapter {
 
   async delMeta(key: string): Promise<void> {
     this._ensureReady();
-    await this.client.del(`${META_PREFIX}${key}`);
+    await this.client.unlink(`${META_PREFIX}${key}`);
   }
 
   async destroy(): Promise<void> {
