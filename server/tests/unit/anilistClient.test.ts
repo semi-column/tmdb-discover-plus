@@ -5,9 +5,16 @@ import type { CacheWrapper } from '../../src/services/cache/CacheWrapper.ts';
 const state = vi.hoisted(() => ({ cache: null as CacheWrapper | null }));
 vi.mock('../../src/services/cache/index.ts', () => ({ getCache: () => state.cache }));
 
-vi.mock('../../src/config.ts', () => ({
-  config: { cache: { driver: 'memory' }, logging: { level: 'silent' } },
-}));
+vi.mock('../../src/config.ts', async (importOriginal) => {
+  const { config } = await importOriginal<typeof import('../../src/config.ts')>();
+  return {
+    config: {
+      ...config,
+      cache: { ...config.cache, driver: 'memory' },
+      logging: { ...config.logging, level: 'silent' },
+    },
+  };
+});
 
 const ok = () => new Response(JSON.stringify({ data: {} }), { status: 200 });
 const limited = (retryAfter: string) =>
