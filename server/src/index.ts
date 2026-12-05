@@ -12,6 +12,7 @@ import { initCache, getCacheStatus } from './services/cache/index.ts';
 import { addonRouter } from './routes/addon.ts';
 import { buildManifest } from './services/manifestService.ts';
 import { apiRouter } from './routes/api.ts';
+import { createClientLogRouter } from './routes/clientLogs.ts';
 import { authRouter } from './routes/auth.ts';
 import marketplaceRouter from './routes/marketplace.ts';
 import { adminRouter, closeAdminLiveStreams } from './routes/admin.ts';
@@ -51,12 +52,9 @@ import { getImdbCircuitBreakerState } from './services/imdb/client.ts';
 import { isImdbApiEnabled } from './services/imdb/index.ts';
 import { initImdbApi } from './services/imdb/index.ts';
 import { initAnimeIdMap } from './services/animeIdMap/index.ts';
-import {
-  requestIdMiddleware,
-  getRequestCacheStats,
-  abortRequestContext,
-} from './utils/requestContext.ts';
+import { requestIdMiddleware, abortRequestContext } from './utils/requestContext.ts';
 import { sendError, ErrorCodes, AppError } from './utils/AppError.ts';
+import { requestLoggingMiddleware } from './utils/requestLogging.ts';
 import { TIMEOUTS, HEAP_WARN_THRESHOLD_MB } from './constants.ts';
 import type { Server } from 'http';
 
@@ -141,6 +139,10 @@ app.use((req, res, next) => {
   if (req.method !== 'OPTIONS') return next();
   cors(corsOptions)(req, res, next);
 });
+app.use(requestIdMiddleware());
+app.use(observabilityMiddleware());
+app.use(requestLoggingMiddleware());
+app.use('/api/client-logs', createClientLogRouter());
 app.use(express.json({ limit: config.jsonBodyLimit }));
 app.use(compression({ threshold: 1024 }));
 
@@ -178,42 +180,6 @@ app.use((req, res, next) => {
 
   res.setHeader('Content-Security-Policy', cspString);
 
-  next();
-});
-
-app.use(requestIdMiddleware());
-app.use(observabilityMiddleware());
-
-const REQUEST_LOG_IGNORED_PREFIXES = ['/health', '/ready'];
-const REQUEST_LOG_IGNORED_EXTENSIONS = /\.(?:js|css|map|png|jpg|jpeg|gif|svg|ico|webp|woff2?)$/i;
-
-const shouldLogCorrelationForPath = (pathname: string): boolean => {
-  if (REQUEST_LOG_IGNORED_PREFIXES.some((prefix) => pathname.startsWith(prefix))) return false;
-  if (pathname.startsWith('/assets/') || pathname.startsWith('/static/')) return false;
-  if (REQUEST_LOG_IGNORED_EXTENSIONS.test(pathname)) return false;
-  return true;
-};
-
-app.use((req, res, next) => {
-  const started = process.hrtime.bigint();
-  res.on('finish', () => {
-    if (!shouldLogCorrelationForPath(req.path)) return;
-    const durationMs = Number((process.hrtime.bigint() - started) / 1000000n);
-    const cache = getRequestCacheStats() ?? {
-      hits: 0,
-      misses: 0,
-      writes: 0,
-      deletes: 0,
-      errors: 0,
-    };
-    log.info('Request completed', {
-      method: req.method,
-      path: req.originalUrl || req.path,
-      statusCode: res.statusCode,
-      durationMs,
-      cache,
-    });
-  });
   next();
 });
 
@@ -475,7 +441,8 @@ app.get(['/', '/:userId'], (req, res) => {
 });
 
 app.use((err: Error, req: Request, res: Response, next: NextFunction) => {
-  log.error('Unhandled error', { error: err.message, stack: err.stack, url: req.url });
+  const level = err instanceof AppError && err.statusCode < 500 ? 'warn' : 'error';
+  log[level]('Request handler failed', { error: err, method: req.method, path: req.originalUrl });
   if (res.headersSent) {
     return next(err);
   }
@@ -508,9 +475,7 @@ process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
 process.on('uncaughtException', (err) => {
-  const message = err instanceof Error ? err.message : String(err);
-  const stack = err instanceof Error ? err.stack : undefined;
-  log.error('Uncaught exception', { error: message, stack });
+  log.error('Uncaught exception', { error: err });
   gracefulShutdown('uncaughtException');
 });
 
@@ -524,7 +489,7 @@ async function start() {
 
     const cacheStartup = initCache().catch((cacheErr) => {
       log.warn('Cache initialization issue (degraded mode)', {
-        error: (cacheErr as Error).message,
+        error: cacheErr,
       });
       serverStatus.degraded = true;
       serverStatus.reason = 'Cache initialization failed — using memory fallback';
@@ -538,7 +503,7 @@ async function start() {
       revocationStartup = awaitRedisStartup(revocationStore.connect()).catch((err) => {
         if (!isShuttingDown) {
           log.warn('Redis revocation store unavailable; authentication remains fail-closed', {
-            error: (err as Error).message,
+            error: err,
           });
         }
       });
@@ -556,7 +521,7 @@ async function start() {
 
     // Non-blocking: observability must never delay startup or health checks.
     initObservability().catch((err) =>
-      log.warn('Observability failed to start (non-critical)', { error: (err as Error).message })
+      log.warn('Observability failed to start (non-critical)', { error: err })
     );
 
     serverStatus.healthy = true;
@@ -572,7 +537,7 @@ async function start() {
         log.info('Marketplace reconciliation scheduled on startup');
       } catch (err) {
         log.warn('Marketplace startup reconciliation failed (non-critical)', {
-          error: err instanceof Error ? err.message : 'unknown',
+          error: err,
         });
       }
     };
@@ -603,7 +568,7 @@ async function start() {
         })
         .catch((err) => {
           serverStatus.cacheWarming.inProgress = false;
-          log.warn('Background cache warming failed (non-critical)', { error: err.message });
+          log.warn('Background cache warming failed (non-critical)', { error: err });
         });
     }
 
@@ -612,7 +577,7 @@ async function start() {
         log.info('IMDb ratings initialized', getImdbRatingsStats());
       })
       .catch((err) => {
-        log.warn('IMDb ratings initialization failed (non-critical)', { error: err.message });
+        log.warn('IMDb ratings initialization failed (non-critical)', { error: err });
       });
 
     initImdbApi();
@@ -622,11 +587,11 @@ async function start() {
         log.info('Anime ID map initialized');
       })
       .catch((err) => {
-        log.warn('Anime ID map initialization failed (non-critical)', { error: err.message });
+        log.warn('Anime ID map initialization failed (non-critical)', { error: err });
       });
   } catch (error) {
     if (isShuttingDown) return;
-    log.error('Failed to start server', { error: (error as Error).message });
+    log.error('Failed to start server', { error: error });
     process.exit(1);
   }
 }

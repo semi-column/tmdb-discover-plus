@@ -14,6 +14,7 @@ import { useIsMobile } from './hooks/useIsMobile';
 import { useAppController } from './hooks/useAppController';
 import { hasIncompleteCollectionSelection } from './utils/catalogValidation';
 import { api } from './services/api';
+import { logger } from './utils/logger';
 import {
   Expand,
   Shrink,
@@ -112,7 +113,7 @@ function App() {
       .then((data) => {
         if (!stale) setStats(data);
       })
-      .catch((err) => console.warn('Stats fetch failed', err));
+      .catch((err) => logger.warn('Stats fetch failed', err));
     return () => {
       stale = true;
     };

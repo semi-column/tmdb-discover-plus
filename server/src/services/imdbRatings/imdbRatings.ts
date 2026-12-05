@@ -1,7 +1,8 @@
 import { createGunzip } from 'zlib';
 import { createInterface } from 'readline';
 import { Readable } from 'node:stream';
-import { createLogger } from '../../utils/logger.ts';
+import { randomUUID } from 'node:crypto';
+import { createLogger, logRepeatedFailure } from '../../utils/logger.ts';
 import { config } from '../../config.ts';
 import type { IImdbRatingsAdapter } from '../../types/index.ts';
 
@@ -35,14 +36,20 @@ function parseRating(value: string): { rating: number; votes: number } | null {
   return { rating, votes };
 }
 
-async function downloadAndCacheRatings(): Promise<boolean> {
-  if (!adapter) return false;
+type RefreshOutcome = 'fresh' | 'unchanged' | 'degraded' | 'failed' | 'skipped';
+
+async function downloadAndCacheRatings(trigger: string): Promise<RefreshOutcome> {
+  if (!adapter) return 'failed';
   if (downloading) {
-    log.warn('Download already in progress, skipping');
-    return ratingsLoaded;
+    log.info('Ratings refresh already in progress, skipping', { trigger });
+    return 'skipped';
   }
 
   downloading = true;
+  const jobId = randomUUID();
+  const started = performance.now();
+  let outcome: RefreshOutcome = 'failed';
+  log.info('IMDb ratings refresh started', { jobId, trigger });
 
   try {
     const storedEtag = await adapter.getMeta('etag');
@@ -64,7 +71,7 @@ async function downloadAndCacheRatings(): Promise<boolean> {
           ratingsLoaded = true;
           ratingsCount = existingCount;
           await adapter.setMeta('lastUpdate', Date.now().toString());
-          return true;
+          return (outcome = 'unchanged');
         }
         log.info('IMDb dataset changed, downloading fresh copy', {
           oldEtag: storedEtag.slice(0, 20),
@@ -72,7 +79,7 @@ async function downloadAndCacheRatings(): Promise<boolean> {
         });
       } catch (headErr) {
         log.warn('ETag HEAD request failed, proceeding with download', {
-          error: (headErr as Error).message,
+          error: headErr,
         });
       }
     }
@@ -136,6 +143,7 @@ async function downloadAndCacheRatings(): Promise<boolean> {
     await adapter.replaceAll(allEntries);
 
     log.info('IMDb dataset import complete', {
+      jobId,
       imported: count,
       filtered,
       minVotes: MIN_VOTES,
@@ -151,22 +159,38 @@ async function downloadAndCacheRatings(): Promise<boolean> {
     ratingsLoaded = true;
     ratingsCount = count;
 
-    return true;
+    return (outcome = 'fresh');
   } catch (error) {
-    log.error('Failed to download/import IMDb ratings', { error: (error as Error).message });
+    log.error('Failed to download/import IMDb ratings', { jobId, error });
 
     // If we had data before, keep using it
-    const existingCount = await adapter.count().catch(() => 0);
+    const existingCount = await adapter.count().catch((error) => {
+      logRepeatedFailure('ImdbRatings', 'Failed to inspect fallback dataset', error, { jobId });
+      return 0;
+    });
     if (existingCount > 0) {
-      log.info('Falling back to existing dataset', { count: existingCount });
+      log.warn('Ratings refresh degraded; retaining existing dataset', {
+        jobId,
+        count: existingCount,
+      });
       ratingsLoaded = true;
       ratingsCount = existingCount;
-      return true;
+      return (outcome = 'degraded');
     }
 
-    return false;
+    return 'failed';
   } finally {
     downloading = false;
+    log[outcome === 'failed' || outcome === 'degraded' ? 'warn' : 'info'](
+      'IMDb ratings refresh finished',
+      {
+        jobId,
+        trigger,
+        outcome,
+        count: ratingsCount,
+        durationMs: Math.round(performance.now() - started),
+      }
+    );
   }
 }
 
@@ -178,11 +202,14 @@ async function downloadAndCacheRatings(): Promise<boolean> {
 async function refreshIfDue(): Promise<void> {
   if (!adapter) return;
   const intervalMs = UPDATE_INTERVAL_HOURS * 60 * 60 * 1000;
-  const last = Number((await adapter.getMeta('lastUpdate').catch(() => null)) ?? 0);
+  const last = Number(
+    (await adapter.getMeta('lastUpdate').catch((error) => {
+      logRepeatedFailure('ImdbRatings', 'Refresh scheduling metadata unavailable', error);
+      return null;
+    })) ?? 0
+  );
   if (Number.isFinite(last) && Date.now() - last < intervalMs) return;
-  log.info('Running scheduled IMDb ratings update...');
-  await downloadAndCacheRatings();
-  log.info('Scheduled update completed', { count: ratingsCount });
+  await downloadAndCacheRatings('scheduled');
 }
 
 export async function initializeRatings(ratingsAdapter: IImdbRatingsAdapter): Promise<void> {
@@ -194,14 +221,12 @@ export async function initializeRatings(ratingsAdapter: IImdbRatingsAdapter): Pr
     minVotes: MIN_VOTES,
   });
 
-  await downloadAndCacheRatings();
+  await downloadAndCacheRatings('startup');
 
   // Schedule periodic refresh
   if (!updateTimer) {
     updateTimer = setInterval(() => {
-      refreshIfDue().catch((err) =>
-        log.error('Scheduled update failed', { error: (err as Error).message })
-      );
+      refreshIfDue().catch((err) => log.error('Scheduled update failed', { error: err }));
     }, SCHEDULE_CHECK_MS);
 
     // Don't let the timer block process exit
@@ -226,6 +251,7 @@ export async function getImdbRating(
     datasetMisses++;
     return null;
   } catch (err) {
+    logRepeatedFailure('ImdbRatings', 'Rating lookup failed; omitting dataset rating', err);
     datasetMisses++;
     return null;
   }
@@ -265,7 +291,9 @@ export async function batchGetImdbRatings(
 
     datasetMisses += unique.length - results.size;
   } catch (err) {
-    log.warn('Batch lookup failed', { error: (err as Error).message });
+    logRepeatedFailure('ImdbRatings', 'Batch rating lookup failed; omitting dataset ratings', err, {
+      count: unique.length,
+    });
     datasetMisses += unique.length;
   }
 
@@ -278,16 +306,23 @@ export async function forceUpdate(): Promise<{ success: boolean; message: string
   }
 
   log.info('Force update requested');
-  await adapter.delMeta('etag');
-
   try {
-    const success = await downloadAndCacheRatings();
+    await adapter.delMeta('etag');
+    const outcome = await downloadAndCacheRatings('manual');
+    const success = outcome === 'fresh' || outcome === 'unchanged';
     return {
       success,
-      message: success ? `Updated (${ratingsCount.toLocaleString()} ratings)` : 'Download failed',
+      message: success
+        ? `Updated (${ratingsCount.toLocaleString()} ratings)`
+        : outcome === 'degraded'
+          ? 'Refresh failed; retained existing ratings'
+          : outcome === 'skipped'
+            ? 'Refresh already in progress'
+            : 'Download failed',
       count: ratingsCount,
     };
   } catch (err) {
+    log.error('Manual ratings refresh failed', { error: err });
     return { success: false, message: (err as Error).message, count: 0 };
   }
 }

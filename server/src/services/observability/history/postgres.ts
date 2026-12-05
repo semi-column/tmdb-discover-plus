@@ -1,7 +1,7 @@
 import pg from 'pg';
 import { cacheCoverage, cacheDetails, cacheMetrics, cacheReadMetrics } from './cache.ts';
 import { CACHE_READ_LAYERS, type CacheReads } from '../../../types/cache.ts';
-import { createLogger } from '../../../utils/logger.ts';
+import { createLogger, logRepeatedFailure } from '../../../utils/logger.ts';
 import { LATENCY_BUCKETS } from '../collector.ts';
 import type { TimeRange } from '../liveQueries.ts';
 import {
@@ -9,7 +9,13 @@ import {
   buildHistoryUpstreamOverview,
   type ExactPercentiles,
 } from './overview.ts';
-import type { ErrorEvent, RequestEvent, SystemSample, UpstreamEvent } from '../types.ts';
+import type {
+  AppLogEvent,
+  ErrorEvent,
+  RequestEvent,
+  SystemSample,
+  UpstreamEvent,
+} from '../types.ts';
 import {
   SETTABLE_ERROR_STATUSES,
   bucketForRange,
@@ -18,6 +24,7 @@ import {
   type ErrorGroupBatch,
   type HistoryStore,
   EMPTY_REQUEST_FILTER,
+  type AppLogFilter,
   REQUEST_GROUP_LIMIT,
   REQUEST_GROUP_SERIES,
   buildGroupSeries,
@@ -30,7 +37,12 @@ import {
 
 const log = createLogger('obs:pg');
 
-const PARTITIONED_TABLES = ['obs_requests', 'obs_upstream', 'obs_error_events'] as const;
+const PARTITIONED_TABLES = [
+  'obs_requests',
+  'obs_upstream',
+  'obs_error_events',
+  'obs_app_logs',
+] as const;
 const ALL_TABLES = [...PARTITIONED_TABLES, 'obs_error_groups', 'obs_system_samples'];
 const LOCK_KEY = 'tdp_obs_maintenance';
 const MAX_ROWS_PER_INSERT = 2000;
@@ -135,6 +147,19 @@ CREATE INDEX IF NOT EXISTS obs_error_groups_last_idx ON obs_error_groups (last_s
 
 ALTER TABLE obs_error_events ADD COLUMN IF NOT EXISTS occurrences bigint NOT NULL DEFAULT 1;
 ALTER TABLE obs_error_events ADD COLUMN IF NOT EXISTS classification text NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS obs_app_logs (
+  ts         timestamptz NOT NULL,
+  level      text NOT NULL,
+  context    text NOT NULL,
+  message    text NOT NULL,
+  data       jsonb,
+  request_id text NOT NULL,
+  instance   text NOT NULL,
+  route      text NOT NULL
+) PARTITION BY RANGE (ts);
+CREATE INDEX IF NOT EXISTS obs_app_logs_ts_idx ON obs_app_logs (ts DESC);
+CREATE INDEX IF NOT EXISTS obs_app_logs_request_idx ON obs_app_logs (request_id, ts);
+CREATE INDEX IF NOT EXISTS obs_app_logs_context_idx ON obs_app_logs (context, ts DESC);
 ALTER TABLE obs_error_groups ADD COLUMN IF NOT EXISTS classification text NOT NULL DEFAULT '';
 ALTER TABLE obs_upstream ADD COLUMN IF NOT EXISTS cancelled boolean NOT NULL DEFAULT false;
 ALTER TABLE obs_requests ADD COLUMN IF NOT EXISTS cache_reads jsonb;
@@ -199,7 +224,7 @@ export class PostgresHistory implements HistoryStore {
       statement_timeout: 20_000,
       application_name: 'tdp-observability',
     });
-    this.pool.on('error', (err: Error) => log.warn('Idle client error', { error: err.message }));
+    this.pool.on('error', (err: Error) => log.warn('Idle client error', { error: err }));
     this.retentionDays = opts.retentionDays;
     this.capBytes = opts.capMb > 0 ? opts.capMb * 1024 * 1024 : null;
     this.version = opts.version;
@@ -223,7 +248,11 @@ export class PostgresHistory implements HistoryStore {
         await client.query('COMMIT');
         return result;
       } catch (error) {
-        await client.query('ROLLBACK').catch(() => undefined);
+        await client
+          .query('ROLLBACK')
+          .catch((rollbackError) =>
+            logRepeatedFailure('obs:pg', 'History query rollback failed', rollbackError)
+          );
         throw error;
       } finally {
         client.release();
@@ -245,7 +274,9 @@ export class PostgresHistory implements HistoryStore {
     } finally {
       await client
         .query('SELECT pg_advisory_unlock(hashtext($1))', [LOCK_KEY])
-        .catch(() => undefined);
+        .catch((error) =>
+          logRepeatedFailure('obs:pg', 'History initialization lock release failed', error)
+        );
       client.release();
     }
   }
@@ -316,7 +347,9 @@ export class PostgresHistory implements HistoryStore {
       if (locked) {
         await client
           .query('SELECT pg_advisory_unlock(hashtext($1))', [LOCK_KEY])
-          .catch(() => undefined);
+          .catch((error) =>
+            logRepeatedFailure('obs:pg', 'History maintenance lock release failed', error)
+          );
       }
       client.release();
     }
@@ -469,6 +502,50 @@ export class PostgresHistory implements HistoryStore {
     }
   }
 
+  async insertLogs(events: AppLogEvent[]): Promise<void> {
+    for (let i = 0; i < events.length; i += MAX_ROWS_PER_INSERT) {
+      const chunk = events.slice(i, i + MAX_ROWS_PER_INSERT);
+      await this.pool.query(
+        `INSERT INTO obs_app_logs (ts, level, context, message, data, request_id, instance, route)
+         SELECT * FROM unnest($1::timestamptz[], $2::text[], $3::text[], $4::text[],
+           $5::jsonb[], $6::text[], $7::text[], $8::text[])`,
+        [
+          chunk.map((e) => new Date(e.ts)),
+          chunk.map((e) => e.level),
+          chunk.map((e) => e.context),
+          chunk.map((e) => e.message),
+          chunk.map((e) => (e.data === null ? null : JSON.stringify(e.data))),
+          chunk.map((e) => e.requestId),
+          chunk.map((e) => e.instance),
+          chunk.map((e) => e.route),
+        ]
+      );
+    }
+  }
+
+  async listLogs(range: TimeRange, filter: AppLogFilter, limit: number) {
+    const params: unknown[] = [new Date(range.from), new Date(range.to)];
+    const where = ['ts >= $1', 'ts <= $2'];
+    const add = (column: string, value: string) => {
+      params.push(value);
+      where.push(`${column} = $${params.length}`);
+    };
+    if (filter.level) add('level', filter.level);
+    if (filter.context) add('context', filter.context);
+    if (filter.requestId) add('request_id', filter.requestId);
+    if (filter.q) {
+      params.push(likePattern(filter.q));
+      where.push(`(message ILIKE $${params.length} OR context ILIKE $${params.length})`);
+    }
+    params.push(limit);
+    const { rows } = await this.reader(range)(
+      `SELECT ts, level, context, message, data, request_id, instance, route
+       FROM obs_app_logs WHERE ${where.join(' AND ')} ORDER BY ts DESC LIMIT $${params.length}`,
+      params
+    );
+    return rows;
+  }
+
   async insertSystem(samples: SystemSample[]): Promise<void> {
     if (!samples.length) return;
     await this.pool.query(
@@ -573,7 +650,7 @@ export class PostgresHistory implements HistoryStore {
   }
 
   async getTrace(requestId: string) {
-    const [requests, upstream, errors] = await Promise.all([
+    const [requests, upstream, errors, logs] = await Promise.all([
       this.pool.query(
         `SELECT ${REQUEST_COLUMNS} FROM obs_requests WHERE request_id = $1 ORDER BY ts DESC LIMIT 5`,
         [requestId]
@@ -589,8 +666,18 @@ export class PostgresHistory implements HistoryStore {
          WHERE e.request_id = $1 ORDER BY e.ts LIMIT 200`,
         [requestId]
       ),
+      this.pool.query(
+        `SELECT ts, level, context, message, data, request_id, instance, route
+         FROM obs_app_logs WHERE request_id = $1 ORDER BY ts LIMIT 200`,
+        [requestId]
+      ),
     ]);
-    return { requests: requests.rows, upstream: upstream.rows, errors: errors.rows };
+    return {
+      requests: requests.rows,
+      upstream: upstream.rows,
+      errors: errors.rows,
+      logs: logs.rows,
+    };
   }
 
   async overview(range: TimeRange, slowMs: number, filter: RequestFilter = EMPTY_REQUEST_FILTER) {
@@ -1246,13 +1333,19 @@ export class PostgresHistory implements HistoryStore {
              COALESCE(sum(likes), 0) AS likes, COALESCE(sum(views), 0) AS views
            FROM marketplace_entries WHERE visibility = 'public' AND moderation = 'active'`
         )
-        .catch(() => ({ rows: [] })),
+        .catch((error) => {
+          logRepeatedFailure('obs:pg', 'Marketplace totals unavailable', error);
+          return { rows: [] };
+        }),
       this.pool
         .query(
           `SELECT name, source, type, installs, likes, views, published_at FROM marketplace_entries
            WHERE visibility = 'public' AND moderation = 'active' ORDER BY installs DESC LIMIT 15`
         )
-        .catch(() => ({ rows: [] })),
+        .catch((error) => {
+          logRepeatedFailure('obs:pg', 'Marketplace ranking unavailable', error);
+          return { rows: [] };
+        }),
     ]);
     return {
       summary: summary.rows[0],

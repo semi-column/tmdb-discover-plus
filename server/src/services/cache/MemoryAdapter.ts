@@ -35,7 +35,7 @@ export class MemoryAdapter implements ICacheAdapter {
         try {
           this.cache.set(key, value, ttlSeconds);
         } catch (e) {
-          log.warn('Cache still full after eviction', { key, error: (e as Error).message });
+          log.warn('Cache still full after eviction', { key, error: e });
         }
       }
     }

@@ -47,7 +47,7 @@ describe('TMDB API key validation', () => {
     expect(cacheMocks.set).toHaveBeenCalledWith(
       `tmdb:api-key-status:${await computeApiKeyId('valid-key')}`,
       'valid',
-      60
+      3_600
     );
   });
 

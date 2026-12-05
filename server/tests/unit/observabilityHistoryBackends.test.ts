@@ -11,6 +11,7 @@ import {
   type HistoryStore,
 } from '../../src/services/observability/history/types.ts';
 import type {
+  AppLogEvent,
   ErrorEvent,
   RequestEvent,
   UpstreamEvent,
@@ -191,12 +192,16 @@ for (const backend of ['memory', 'postgres', 'mongo'] as const) {
     beforeEach(async () => {
       if (backend === 'postgres') {
         await admin!.query(`TRUNCATE ${schema}.obs_requests, ${schema}.obs_upstream,
-          ${schema}.obs_error_events, ${schema}.obs_error_groups`);
+          ${schema}.obs_error_events, ${schema}.obs_error_groups, ${schema}.obs_app_logs`);
       } else if (backend === 'mongo') {
         await Promise.all(
-          ['obs_requests', 'obs_upstream', 'obs_error_events', 'obs_error_groups'].map((name) =>
-            mongoose.connection.db!.collection(name).deleteMany({})
-          )
+          [
+            'obs_requests',
+            'obs_upstream',
+            'obs_error_events',
+            'obs_error_groups',
+            'obs_app_logs',
+          ].map((name) => mongoose.connection.db!.collection(name).deleteMany({}))
         );
       } else {
         history = new MemoryHistory({ ...options, maxEvents: 1000, loadConfigs: async () => [] });
@@ -224,6 +229,31 @@ for (const backend of ['memory', 'postgres', 'mongo'] as const) {
       expect(trace.requests[0].timings).toEqual(timings);
       const legacy = await history.getTrace('r002');
       expect(legacy.requests[0].timings ?? null).toBeNull();
+    });
+
+    it('searches stored application logs and links them to request traces', async () => {
+      const event: AppLogEvent = {
+        ts: now,
+        level: 'info',
+        context: 'catalog',
+        message: 'cache miss',
+        data: { cache: 'memory' },
+        requestId: 'r001',
+        instance: 'test',
+        route: '/catalog',
+      };
+      await history.insertLogs([event]);
+
+      const matches = await history.listLogs(range, { q: 'cache', level: 'info' }, 10);
+      expect(matches).toHaveLength(1);
+      expect(matches[0]).toMatchObject({
+        message: 'cache miss',
+        request_id: 'r001',
+        data: { cache: 'memory' },
+      });
+      expect((await history.getTrace('r001')).logs).toMatchObject([
+        { context: 'catalog', request_id: 'r001', message: 'cache miss' },
+      ]);
     });
 
     it('returns exact raw headline, route and bucket percentiles, not histogram bounds', async () => {

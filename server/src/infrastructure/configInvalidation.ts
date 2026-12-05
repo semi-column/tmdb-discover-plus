@@ -33,7 +33,7 @@ export class ConfigInvalidation {
       client.on('error', (error: Error) => {
         getConfigCache().clear();
         log.warn('Config invalidation Redis error; retaining TTL recovery', {
-          error: error.message,
+          error: error,
         });
       });
     }
@@ -61,7 +61,7 @@ export class ConfigInvalidation {
       await awaitRedisCommand(this.publisher.publish(this.channel, userId));
     } catch (error) {
       log.warn('Config saved/deleted but invalidation publication failed; TTL recovery remains', {
-        error: (error as Error).message,
+        error: error,
       });
     }
   }
@@ -88,7 +88,7 @@ export function synchronizeConfigWrites(storage: IStorageAdapter): void {
   if (sync) {
     void awaitRedisStartup(sync.connect()).catch((error: Error) =>
       log.warn('Config invalidation startup incomplete; TTL recovery remains', {
-        error: error.message,
+        error: error,
       })
     );
   }

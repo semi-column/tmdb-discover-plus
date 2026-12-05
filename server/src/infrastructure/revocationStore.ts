@@ -29,7 +29,7 @@ export class RedisRevocationStore implements RevocationStore {
       ...redisRecoveryOptions(),
     });
     this.client.on('error', (err: Error) =>
-      log.error('Redis revocation store error', { error: err.message })
+      log.error('Redis revocation store error', { error: err })
     );
     this.client.on('ready', () => log.info('Connected to Redis revocation store'));
   }

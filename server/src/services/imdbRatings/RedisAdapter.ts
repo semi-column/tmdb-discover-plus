@@ -1,5 +1,5 @@
 import { createClient, type RedisClientType } from 'redis';
-import { createLogger } from '../../utils/logger.ts';
+import { createLogger, logRepeatedFailure } from '../../utils/logger.ts';
 import type { IImdbRatingsAdapter } from '../../types/index.ts';
 
 const log = createLogger('ImdbRatings:Redis');
@@ -16,7 +16,7 @@ export class RedisAdapter implements IImdbRatingsAdapter {
   constructor(redisUrl: string) {
     this.client = createClient({ url: redisUrl });
     this.client.on('error', (err: Error) =>
-      log.error('Redis client error', { error: err.message })
+      logRepeatedFailure('ImdbRatings:Redis', 'Redis ratings connection failed', err)
     );
   }
 
@@ -44,7 +44,7 @@ export class RedisAdapter implements IImdbRatingsAdapter {
       const val = await this.client.hGet(RATINGS_HASH, imdbId);
       return val ?? null;
     } catch (err) {
-      log.warn('Redis HGET error', { imdbId, error: (err as Error).message });
+      logRepeatedFailure('ImdbRatings:Redis', 'Redis rating lookup failed', err, { imdbId });
       return null;
     }
   }
@@ -62,7 +62,11 @@ export class RedisAdapter implements IImdbRatingsAdapter {
         if (val) result.set(imdbIds[i], val);
       }
     } catch (err) {
-      log.warn('Redis HMGET error', { error: (err as Error).message });
+      logRepeatedFailure(
+        'ImdbRatings:Redis',
+        'Redis batch lookup failed; attempting individual lookups',
+        err
+      );
       for (const id of imdbIds) {
         const val = await this.get(id);
         if (val) result.set(id, val);
@@ -126,7 +130,7 @@ export class RedisAdapter implements IImdbRatingsAdapter {
     try {
       return await this.client.hLen(RATINGS_HASH);
     } catch (e) {
-      log.debug('Redis count failed', { error: (e as Error).message });
+      logRepeatedFailure('ImdbRatings:Redis', 'Redis dataset count failed', e);
       return 0;
     }
   }
@@ -141,7 +145,7 @@ export class RedisAdapter implements IImdbRatingsAdapter {
     try {
       return await this.client.get(`${META_PREFIX}${key}`);
     } catch (e) {
-      log.debug('Redis getMeta failed', { key, error: (e as Error).message });
+      logRepeatedFailure('ImdbRatings:Redis', 'Redis ratings metadata lookup failed', e, { key });
       return null;
     }
   }
@@ -158,7 +162,7 @@ export class RedisAdapter implements IImdbRatingsAdapter {
         log.info('Redis connection closed');
       }
     } catch (err) {
-      log.warn('Error closing Redis connection', { error: (err as Error).message });
+      log.warn('Error closing Redis connection', { error: err });
     }
   }
 }

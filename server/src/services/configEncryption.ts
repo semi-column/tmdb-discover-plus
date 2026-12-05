@@ -24,7 +24,7 @@ export function decryptTmdbApiKey(config: UserConfig | null): string | null {
   try {
     return decrypt(config.tmdbApiKeyEncrypted) || null;
   } catch (err) {
-    log.error('Failed to decrypt TMDB API key', { error: (err as Error).message });
+    log.error('Failed to decrypt TMDB API key', { error: err });
     return null;
   }
 }
@@ -33,7 +33,7 @@ export function encryptTmdbApiKey(rawKey: string): string | null {
   try {
     return encrypt(rawKey);
   } catch (err) {
-    log.error('Failed to encrypt TMDB API key', { error: (err as Error).message });
+    log.error('Failed to encrypt TMDB API key', { error: err });
     return null;
   }
 }
@@ -45,7 +45,7 @@ export function decryptMalClientId(config: UserConfig | null): string | null {
   try {
     return decrypt(config.malClientIdEncrypted) || null;
   } catch (err) {
-    log.error('Failed to decrypt MAL client ID', { error: (err as Error).message });
+    log.error('Failed to decrypt MAL client ID', { error: err });
     return null;
   }
 }
@@ -55,7 +55,7 @@ export function decryptSimklApiKey(config: UserConfig | null): string | null {
   try {
     return decrypt(config.simklApiKeyEncrypted) || null;
   } catch (err) {
-    log.error('Failed to decrypt Simkl API key', { error: (err as Error).message });
+    log.error('Failed to decrypt Simkl API key', { error: err });
     return null;
   }
 }
@@ -86,7 +86,7 @@ export function decryptArtworkKey(config: UserConfig | null, artworkType: ArtKin
   } catch (err) {
     log.error('Failed to decrypt artwork API key', {
       artworkType,
-      error: (err as Error).message,
+      error: err,
     });
     return null;
   }

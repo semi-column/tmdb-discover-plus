@@ -62,6 +62,17 @@ export interface ErrorEvent {
   classification?: string;
 }
 
+export interface AppLogEvent {
+  ts: number;
+  level: 'debug' | 'info' | 'warn' | 'error';
+  context: string;
+  message: string;
+  data: Record<string, unknown> | null;
+  requestId: string;
+  instance: string;
+  route: string;
+}
+
 export interface SystemSample {
   ts: number;
   instance: string;
@@ -97,6 +108,7 @@ export interface LiveBatch {
   /** HyperLogLog key suffix -> user hashes */
   users: Map<string, Set<string>>;
   tail: TailItem[];
+  logs?: AppLogEvent[];
 }
 
 export interface InstanceInfo {

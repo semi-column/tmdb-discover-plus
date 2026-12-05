@@ -70,7 +70,7 @@ async function fetchTagCollection(
     log.info(`Fetched ${allMapped.length} AniList tags from API (${sfwTags.length} SFW)`);
     return includeAdult ? allMapped : sfwTags;
   } catch (err) {
-    log.warn('Failed to fetch AniList tags, using fallback', { error: (err as Error).message });
+    log.warn('Failed to fetch AniList tags, using fallback', { error: err });
     return ANILIST_TAGS.map((t) => ({ value: t, label: t, category: '' }));
   }
 }

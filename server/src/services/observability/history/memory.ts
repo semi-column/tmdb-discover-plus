@@ -1,5 +1,11 @@
 import type { TimeRange } from '../liveQueries.ts';
-import type { ErrorEvent, RequestEvent, SystemSample, UpstreamEvent } from '../types.ts';
+import type {
+  AppLogEvent,
+  ErrorEvent,
+  RequestEvent,
+  SystemSample,
+  UpstreamEvent,
+} from '../types.ts';
 import type { UserConfig } from '../../../types/index.ts';
 import { cacheCoverage, cacheDetails, cacheMetrics, cacheReadMetrics } from './cache.ts';
 import { CACHE_READ_LAYERS, type CacheReads, type CacheReadMetrics } from '../../../types/cache.ts';
@@ -19,6 +25,7 @@ import {
   percentileSorted,
   weightedPercentiles,
   type ErrorFilter,
+  type AppLogFilter,
   type ErrorGroupBatch,
   type HistoryStore,
   EMPTY_REQUEST_FILTER,
@@ -68,6 +75,19 @@ function toRequestRow(e: RequestEvent): Row {
   };
 }
 
+function toLogRow(e: AppLogEvent): Row {
+  return {
+    ts: new Date(e.ts),
+    level: e.level,
+    context: e.context,
+    message: e.message,
+    data: e.data,
+    request_id: e.requestId,
+    instance: e.instance,
+    route: e.route,
+  };
+}
+
 /** Append to a newest-last ring buffer. */
 function pushCapped<T>(list: T[], items: T[], cap: number): void {
   list.push(...items);
@@ -97,6 +117,7 @@ export class MemoryHistory implements HistoryStore {
   private requests: RequestEvent[] = [];
   private upstream: UpstreamEvent[] = [];
   private errorEvents: ErrorEvent[] = [];
+  private logs: AppLogEvent[] = [];
   private groups = new Map<string, Row>();
   private system: SystemSample[] = [];
 
@@ -126,6 +147,7 @@ export class MemoryHistory implements HistoryStore {
     this.requests = keep(this.requests);
     this.upstream = keep(this.upstream);
     this.errorEvents = keep(this.errorEvents);
+    this.logs = keep(this.logs);
     this.system = keep(this.system);
   }
 
@@ -176,6 +198,25 @@ export class MemoryHistory implements HistoryStore {
         .slice(0, this.groups.size - MAX_ERROR_GROUPS);
       for (const g of oldest) this.groups.delete(g.fingerprint as string);
     }
+  }
+
+  async insertLogs(events: AppLogEvent[]) {
+    pushCapped(this.logs, events, this.maxEvents);
+  }
+
+  async listLogs(range: TimeRange, filter: AppLogFilter, limit: number) {
+    return this.logs
+      .filter(
+        (e) =>
+          inRange(e.ts, range) &&
+          (!filter.level || e.level === filter.level) &&
+          (!filter.context || e.context === filter.context) &&
+          (!filter.requestId || e.requestId === filter.requestId) &&
+          (!filter.q || `${e.context} ${e.message}`.toLowerCase().includes(filter.q.toLowerCase()))
+      )
+      .sort((a, b) => b.ts - a.ts)
+      .slice(0, limit)
+      .map(toLogRow);
   }
 
   async insertSystem(samples: SystemSample[]) {
@@ -287,6 +328,7 @@ export class MemoryHistory implements HistoryStore {
           classification: e.classification ?? '',
           status: this.groups.get(e.fingerprint)?.status ?? '',
         })),
+      logs: this.logs.filter((e) => e.requestId === requestId).map(toLogRow),
     };
   }
 
@@ -768,6 +810,7 @@ export class MemoryHistory implements HistoryStore {
         requests: this.requests.length,
         upstream: this.upstream.length,
         errorEvents: this.errorEvents.length,
+        logs: this.logs.length,
         capacity: this.maxEvents,
       },
     };

@@ -243,6 +243,7 @@ export function Errors({ range, rangeParams = { range }, params, onOpenTrace }) 
             <option value="">All causes</option>
             <option value="application">Application</option>
             <option value="user_config">User configuration</option>
+            <option value="frontend">Frontend (untrusted)</option>
           </select>
           <select
             className="adm-input"

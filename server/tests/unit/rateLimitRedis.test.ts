@@ -81,7 +81,7 @@ describe('Redis request-rate client lifecycle', () => {
       expect(() => redis.emit('error', new Error('Socket closed unexpectedly'))).not.toThrow();
     }
     expect(state.warn).toHaveBeenCalledWith('Redis rate-limit client error', {
-      error: 'Socket closed unexpectedly',
+      error: expect.objectContaining({ message: 'Socket closed unexpectedly' }),
     });
     expect(state.stores.map((store) => store.prefix)).toEqual([
       'rl:strict:',
@@ -105,7 +105,7 @@ describe('Redis request-rate client lifecycle', () => {
     const { getRateLimitStatus } = await import('../../src/utils/rateLimit.ts');
     expect(state.stores).toEqual([]);
     expect(state.warn).toHaveBeenCalledWith('Redis rate-limit store unavailable, using in-memory', {
-      error: 'invalid url',
+      error: expect.objectContaining({ message: 'invalid url' }),
     });
     expect(getRateLimitStatus()).toMatchObject({ driver: 'memory', degraded: true });
   });

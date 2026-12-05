@@ -37,13 +37,34 @@ describe('Redis connection deadlines', () => {
     const client = Object.assign(new EventEmitter(), { get: vi.fn(() => pending.promise) });
     state.createClient.mockReturnValue(client);
     const { RedisAdapter } = await import('../../src/services/cache/RedisAdapter.ts');
-    const result = new RedisAdapter('redis://fixture.invalid').get('stalled');
+    const { CacheWrapper } = await import('../../src/services/cache/CacheWrapper.ts');
+    const cache = new CacheWrapper(new RedisAdapter('redis://fixture.invalid'));
+    const result = cache.get('stalled');
 
     await vi.advanceTimersByTimeAsync(2_000);
     await expect(result).resolves.toBeNull();
+    expect(cache.getStats()).toMatchObject({ misses: 0, errors: 1 });
     pending.reject(new Error('socket closed later'));
     await vi.advanceTimersByTimeAsync(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('counts failed Redis writes and deletes instead of reporting success', async () => {
+    const client = Object.assign(new EventEmitter(), {
+      get: vi.fn().mockResolvedValue(null),
+      set: vi.fn().mockRejectedValue(new Error('Redis command timed out')),
+      del: vi.fn().mockRejectedValue(new Error('Redis command timed out')),
+    });
+    state.createClient.mockReturnValue(client);
+    const { RedisAdapter } = await import('../../src/services/cache/RedisAdapter.ts');
+    const { CacheWrapper } = await import('../../src/services/cache/CacheWrapper.ts');
+    const cache = new CacheWrapper(new RedisAdapter('redis://fixture.invalid'));
+
+    await cache.set('key', 'value', 60);
+    await cache.del('key');
+    await cache.setError('error-key', 'TEMPORARY_ERROR', 'upstream failed');
+
+    expect(cache.getStats()).toMatchObject({ errors: 3 });
   });
 
   it('keeps a pending cache startup connection retrying', async () => {

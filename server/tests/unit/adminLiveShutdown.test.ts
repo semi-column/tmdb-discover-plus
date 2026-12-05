@@ -37,6 +37,8 @@ it.each(['active', 'loading-backlog'])(
     if (state === 'loading-backlog') readTail.mockReturnValueOnce(backlog.promise);
     const unsubscribed = vi.fn();
     const subscribe = vi.spyOn(live, 'subscribe').mockReturnValue(unsubscribed);
+    const unsubscribedLogs = vi.fn();
+    vi.spyOn(live, 'subscribeLogs').mockReturnValue(unsubscribedLogs);
     const app = express();
     app.use('/api/admin', adminRouter);
     server = app.listen(0, '127.0.0.1');
@@ -74,8 +76,9 @@ it.each(['active', 'loading-backlog'])(
       await ended;
       backlog.resolve([]);
       await new Promise<void>((resolve) => setImmediate(resolve));
-      if (state === 'active') expect(unsubscribed).toHaveBeenCalledOnce();
-      else expect(subscribe).not.toHaveBeenCalled();
+      expect(subscribe).toHaveBeenCalledOnce();
+      expect(unsubscribed).toHaveBeenCalledOnce();
+      expect(unsubscribedLogs).toHaveBeenCalledOnce();
       const response = await request(server).get('/api/admin/live').set(headers);
       expect(response.status).toBe(503);
       expect(response.headers['cache-control']).toBe('no-store');

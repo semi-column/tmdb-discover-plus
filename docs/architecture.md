@@ -75,7 +75,8 @@ these hit/miss metrics. Sampling produces weighted estimates. Unavailable histor
 is shown explicitly rather than as zero activity.
 
 New request-history records also snapshot fresh/stale hits, misses, cached-error
-reads and read failures at HTTP response completion. Fixed cache-key families
+reads and read failures at HTTP response completion. Cache adapter failures stay
+fail-open to callers but count as read errors, not misses. Fixed cache-key families
 separate addon responses, key validation, TMDB data/reference data, seasons,
 artwork, ID lookups, IMDb data/freshness markers, anime, and pagination; raw cache
 keys are never retained in these details. Each shared-cache read contributes one

@@ -449,7 +449,7 @@ export async function reconcileMarketplaceEntries(
       } catch (error) {
         log.warn('Skipping invalid marketplace catalog projection', {
           catalogId,
-          error: error instanceof Error ? error.message : 'unknown error',
+          error: error,
         });
         continue;
       }
@@ -491,7 +491,7 @@ export async function reconcileMarketplaceEntries(
     }
     log.error('Marketplace reconciliation did not complete', {
       userId,
-      error: err instanceof Error ? err.message : 'unknown error',
+      error: err,
     });
     if (err instanceof AppError) throw err;
     throw new AppError(
@@ -797,7 +797,7 @@ export async function getEntry(entryId: string): Promise<MarketplaceEntry> {
   } catch (err) {
     log.warn('Failed to increment marketplace views; returning last recorded value', {
       marketplaceId: entryId,
-      error: err instanceof Error ? err.message : 'unknown error',
+      error: err,
     });
   }
 
@@ -960,14 +960,14 @@ export async function installEntry(entryId: string, targetUserId: string): Promi
         marketplaceId: entryId,
         classification: 'user_config',
         code: err.code,
-        error: err.message,
+        error: err,
       });
       throw err;
     }
     log.error('Install failed to persist cloned catalog', {
       marketplaceId: entryId,
       targetUserId,
-      error: err instanceof Error ? err.message : 'unknown error',
+      error: err,
     });
     throw new AppError(
       500,
@@ -988,7 +988,7 @@ export async function installEntry(entryId: string, targetUserId: string): Promi
     log.warn('Install persisted but failed to increment installs counter', {
       marketplaceId: entryId,
       targetUserId,
-      error: err instanceof Error ? err.message : 'unknown error',
+      error: err,
     });
   }
 
@@ -1001,7 +1001,7 @@ export async function installEntry(entryId: string, targetUserId: string): Promi
     log.warn('Install persisted but failed to recompute trending score', {
       marketplaceId: entryId,
       targetUserId,
-      error: err instanceof Error ? err.message : 'unknown error',
+      error: err,
     });
   }
 
@@ -1157,7 +1157,7 @@ export async function likeEntry(entryId: string, actorUserId: string): Promise<L
       log.warn('Like recorded but failed to increment likes counter', {
         marketplaceId: entryId,
         actorUserId,
-        error: err instanceof Error ? err.message : 'unknown error',
+        error: err,
       });
     }
   }
@@ -1171,7 +1171,7 @@ export async function likeEntry(entryId: string, actorUserId: string): Promise<L
     log.warn('Like succeeded but failed to recompute trending score', {
       marketplaceId: entryId,
       actorUserId,
-      error: err instanceof Error ? err.message : 'unknown error',
+      error: err,
     });
   }
 
@@ -1227,7 +1227,7 @@ export async function unlikeEntry(entryId: string, actorUserId: string): Promise
       log.warn('Like removed but failed to decrement likes counter', {
         marketplaceId: entryId,
         actorUserId,
-        error: err instanceof Error ? err.message : 'unknown error',
+        error: err,
       });
     }
   }
@@ -1240,7 +1240,7 @@ export async function unlikeEntry(entryId: string, actorUserId: string): Promise
     log.warn('Unlike succeeded but failed to recompute trending score', {
       marketplaceId: entryId,
       actorUserId,
-      error: err instanceof Error ? err.message : 'unknown error',
+      error: err,
     });
   }
 

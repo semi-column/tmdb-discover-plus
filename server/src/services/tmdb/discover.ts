@@ -404,7 +404,7 @@ export async function discover(apiKey: string, options: DiscoverOptions = {}): P
       try {
         await cache.set(totalPagesCacheKey, maxPage, CACHE_TTLS.TMDB_DISCOVER_TOTAL_PAGES);
       } catch (e) {
-        log.debug('Failed to cache total_pages for discover', { error: (e as Error).message });
+        log.warn('Failed to cache total_pages for discover', { error: e });
       }
     }
 
@@ -536,7 +536,7 @@ export async function fetchSpecialList(
       try {
         await cache.set(totalPagesCacheKey, maxPage, CACHE_TTLS.TMDB_DISCOVER_TOTAL_PAGES);
       } catch (e) {
-        log.debug('Failed to cache total_pages for special list', { error: (e as Error).message });
+        log.warn('Failed to cache total_pages for special list', { error: e });
       }
     }
 

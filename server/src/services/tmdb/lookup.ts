@@ -32,7 +32,7 @@ export async function getExternalIds(
     const cached = (await cache.get(cacheKey)) as TmdbExternalIds | null;
     if (cached) return cached;
   } catch (e) {
-    log.debug('Cache get failed', { key: cacheKey, error: (e as Error).message });
+    log.warn('Cache get failed', { key: cacheKey, error: e });
   }
 
   try {
@@ -43,7 +43,7 @@ export async function getExternalIds(
     try {
       await cache.set(cacheKey, data, EXTERNAL_ID_TTL);
     } catch (e) {
-      log.debug('Cache set failed', { key: cacheKey, error: (e as Error).message });
+      log.warn('Cache set failed', { key: cacheKey, error: e });
     }
     return data;
   } catch (err) {
@@ -88,7 +88,7 @@ export async function findByImdbId(
     const cached = (await cache.get(cacheKey)) as { tmdbId: number } | null;
     if (cached) return cached;
   } catch (e) {
-    log.debug('Cache get failed', { key: cacheKey, error: (e as Error).message });
+    log.warn('Cache get failed', { key: cacheKey, error: e });
   }
 
   try {
@@ -116,7 +116,7 @@ export async function findByImdbId(
       try {
         await cache.set(cacheKey, found, EXTERNAL_ID_TTL);
       } catch (e) {
-        log.debug('Cache set failed', { key: cacheKey, error: (e as Error).message });
+        log.warn('Cache set failed', { key: cacheKey, error: e });
       }
       return found;
     }

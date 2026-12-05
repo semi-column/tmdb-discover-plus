@@ -22,6 +22,9 @@ const GROUP_BY = [
   { key: 'colo', label: 'Edge' },
   { key: 'instance', label: 'Instance', filter: 'instance', mono: true },
   { key: 'method', label: 'Method', filter: 'method' },
+  { key: 'configHash', label: 'Config hash', filter: 'userHash', mono: true },
+  { key: 'ipHash', label: 'IP hash', filter: 'ipHash', mono: true },
+  { key: 'userAgent', label: 'User-agent', filter: 'userAgent', mono: true },
 ];
 
 const SORTS = [

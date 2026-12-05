@@ -32,7 +32,7 @@ export async function getUserConfig(userId: string): Promise<UserConfig | null> 
     });
     return config as UserConfig | null;
   } catch (err) {
-    log.error('Storage error', { error: (err as Error).message });
+    log.error('Storage error', { error: err });
     throw err;
   }
 }
@@ -71,7 +71,7 @@ export async function getConfigsByApiKeyId(apiKeyId: string): Promise<UserConfig
     log.debug('Found configs by apiKeyId', { count: configs.length });
     return configs;
   } catch (err) {
-    log.error('Storage error in getConfigsByApiKeyId', { error: (err as Error).message });
+    log.error('Storage error in getConfigsByApiKeyId', { error: err });
     throw err;
   }
 }
@@ -100,7 +100,7 @@ export async function getPublicStats(): Promise<PublicStats> {
     const storage = getStorage();
     return await storage.getPublicStats();
   } catch (error) {
-    log.error('Failed to get public stats', { error: (error as Error).message });
+    log.error('Failed to get public stats', { error: error });
     return { totalUsers: 0, totalCatalogs: 0 };
   }
 }

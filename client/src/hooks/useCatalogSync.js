@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { logger } from '../utils/logger';
 
 export function useCatalogSync({ localCatalog, catalog, onUpdate, dependencies = [] }) {
   const initialSyncRef = useRef(true);
@@ -17,7 +18,7 @@ export function useCatalogSync({ localCatalog, catalog, onUpdate, dependencies =
         return;
       }
     } catch (err) {
-      console.warn('Catalog comparison failed', err);
+      logger.warn('Catalog comparison failed', err);
     }
 
     if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);

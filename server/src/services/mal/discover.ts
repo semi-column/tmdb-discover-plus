@@ -112,7 +112,7 @@ export async function getRanking(
     // If top ranking query returns 504 / network error, fall back to current season
     log.warn('Top anime query failed, falling back to current season', {
       path,
-      error: (err as Error).message,
+      error: err,
     });
     const fallbackParams = new URLSearchParams();
     fallbackParams.set('page', String(page));

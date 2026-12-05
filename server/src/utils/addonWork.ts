@@ -232,7 +232,7 @@ export class RedisAddonWork {
             }
             abortWork(new SharedAdmissionError('Addon work lease renewal failed', error));
             log.error('Addon work lease renewal failed; work aborted', {
-              error: error instanceof Error ? error.message : String(error),
+              error: error,
             });
           };
           const expire = () => failLease(new Error('Addon work lease expired'));

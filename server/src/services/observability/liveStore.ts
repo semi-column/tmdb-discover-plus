@@ -1,9 +1,9 @@
 import { EventEmitter } from 'node:events';
 import { createClient, type RedisClientType } from 'redis';
 import { TIMEOUTS } from '../../constants.ts';
-import { createLogger } from '../../utils/logger.ts';
+import { createLogger, logRepeatedFailure } from '../../utils/logger.ts';
 import { awaitRedisCommand, redisRecoveryOptions } from '../../utils/redisConnection.ts';
-import type { InstanceInfo, LiveBatch, TailItem } from './types.ts';
+import type { AppLogEvent, InstanceInfo, LiveBatch, TailItem } from './types.ts';
 
 const log = createLogger('obs:live');
 
@@ -11,6 +11,7 @@ const MINUTE_TTL_SEC = 24 * 3600;
 const TAIL_MAX = 500;
 const INSTANCE_STALE_MS = 90_000;
 const LIVE_CHANNEL = 'obs:live';
+const LOG_CHANNEL = 'obs:logs';
 
 export interface LiveStore {
   readonly driver: 'redis' | 'memory';
@@ -23,6 +24,11 @@ export interface LiveStore {
   countUsers(keys: string[]): Promise<number>;
   readTail(limit: number): Promise<TailItem[]>;
   subscribe(listener: (items: TailItem[]) => void): () => void;
+  readLogTail(limit: number): Promise<AppLogEvent[]>;
+  subscribeLogs(
+    listener: (items: AppLogEvent[]) => void,
+    onError?: (error: unknown) => void
+  ): () => void;
   heartbeat(instance: string, sample: Record<string, unknown>): Promise<void>;
   listInstances(): Promise<InstanceInfo[]>;
   incr(key: string, ttlSec: number): Promise<number>;
@@ -52,7 +58,7 @@ export class RedisLiveStore implements LiveStore {
       commandOptions: { timeout: TIMEOUTS.REDIS_STARTUP_MS },
       ...redisRecoveryOptions(),
     });
-    this.client.on('error', (err: Error) => log.warn('Redis error', { error: err.message }));
+    this.client.on('error', (err: Error) => log.warn('Redis error', { error: err }));
     this.client.on('ready', () => log.info('Connected to Redis live store'));
     this.emitter.setMaxListeners(50);
   }
@@ -95,6 +101,15 @@ export class RedisLiveStore implements LiveStore {
       multi.lTrim('obs:tail', 0, TAIL_MAX - 1);
       multi.publish(LIVE_CHANNEL, JSON.stringify(batch.tail));
     }
+    if (batch.logs?.length) {
+      multi.lPush(
+        'obs:log-tail',
+        batch.logs.map((item) => JSON.stringify(item))
+      );
+      multi.lTrim('obs:log-tail', 0, TAIL_MAX - 1);
+      multi.expire('obs:log-tail', 3600);
+      multi.publish(LOG_CHANNEL, JSON.stringify(batch.logs));
+    }
     await awaitRedisCommand(multi.exec());
   }
 
@@ -131,31 +146,78 @@ export class RedisLiveStore implements LiveStore {
 
   subscribe(listener: (items: TailItem[]) => void): () => void {
     this.emitter.on('live', listener);
+    this.ensureSubscriber();
+    return () => this.removeListener('live', listener);
+  }
+
+  async readLogTail(limit: number): Promise<AppLogEvent[]> {
+    const raw = await awaitRedisCommand(
+      this.client.lRange('obs:log-tail', 0, Math.min(limit, TAIL_MAX) - 1)
+    );
+    return raw.map((item) => JSON.parse(item) as AppLogEvent);
+  }
+
+  subscribeLogs(
+    listener: (items: AppLogEvent[]) => void,
+    onError?: (error: unknown) => void
+  ): () => void {
+    this.emitter.on('logs', listener);
+    if (onError) this.emitter.on('stream-error', onError);
+    this.ensureSubscriber();
+    return () => {
+      if (onError) this.emitter.off('stream-error', onError);
+      this.removeListener('logs', listener);
+    };
+  }
+
+  private removeListener<T>(event: string, listener: (items: T[]) => void): void {
+    this.emitter.off(event, listener);
+    if (
+      this.emitter.listenerCount('live') + this.emitter.listenerCount('logs') === 0 &&
+      this.subscriber
+    ) {
+      const sub = this.subscriber;
+      this.subscriber = null;
+      if (sub.isOpen) sub.destroy();
+    }
+  }
+
+  private ensureSubscriber(): void {
     if (!this.subscriber) {
       const sub = this.client.duplicate();
       this.subscriber = sub;
-      sub.on('error', (err: Error) => log.warn('Redis subscriber error', { error: err.message }));
+      sub.on('error', (error: Error) => {
+        logRepeatedFailure('obs:live', 'Redis subscriber error', error);
+        this.emitter.emit('stream-error', error);
+      });
       sub
         .connect()
         .then(() =>
-          sub.subscribe(LIVE_CHANNEL, (message: string) => {
-            try {
-              this.emitter.emit('live', JSON.parse(message));
-            } catch {
-              // ignore malformed payloads
-            }
-          })
+          Promise.all(
+            [
+              ['live', LIVE_CHANNEL],
+              ['logs', LOG_CHANNEL],
+            ].map(([event, channel]) =>
+              sub.subscribe(channel, (message: string) => {
+                try {
+                  const items: unknown = JSON.parse(message);
+                  if (!Array.isArray(items)) throw new Error('Invalid live event payload');
+                  this.emitter.emit(event, items);
+                } catch (error) {
+                  logRepeatedFailure('obs:live', 'Invalid live stream payload', error);
+                  this.emitter.emit('stream-error', error);
+                }
+              })
+            )
+          )
         )
-        .catch((err: Error) => log.warn('Redis subscribe failed', { error: err.message }));
+        .catch((error: Error) => {
+          logRepeatedFailure('obs:live', 'Redis subscribe failed', error);
+          this.emitter.emit('stream-error', error);
+          if (this.subscriber === sub) this.subscriber = null;
+          if (sub.isOpen) sub.destroy();
+        });
     }
-    return () => {
-      this.emitter.off('live', listener);
-      if (this.emitter.listenerCount('live') === 0 && this.subscriber) {
-        const sub = this.subscriber;
-        this.subscriber = null;
-        if (sub.isOpen) sub.destroy();
-      }
-    };
   }
 
   async heartbeat(instance: string, sample: Record<string, unknown>): Promise<void> {
@@ -222,6 +284,7 @@ export class MemoryLiveStore implements LiveStore {
   private users = new Map<string, Expiring<Set<string>>>();
   private counters = new Map<string, Expiring<number>>();
   private tail: TailItem[] = [];
+  private logTail: AppLogEvent[] = [];
   private emitter = new EventEmitter();
   private instances = new Map<string, InstanceInfo>();
 
@@ -256,6 +319,10 @@ export class MemoryLiveStore implements LiveStore {
       this.tail = [...[...batch.tail].reverse(), ...this.tail].slice(0, TAIL_MAX);
       this.emitter.emit('live', batch.tail);
     }
+    if (batch.logs?.length) {
+      this.logTail = [...[...batch.logs].reverse(), ...this.logTail].slice(0, TAIL_MAX);
+      this.emitter.emit('logs', batch.logs);
+    }
   }
 
   async readBuckets(kind: 'm' | 'h', from: number, to: number) {
@@ -280,6 +347,16 @@ export class MemoryLiveStore implements LiveStore {
   subscribe(listener: (items: TailItem[]) => void): () => void {
     this.emitter.on('live', listener);
     return () => this.emitter.off('live', listener);
+  }
+
+  async readLogTail(limit: number): Promise<AppLogEvent[]> {
+    this.logTail = this.logTail.filter((item) => item.ts > Date.now() - 3_600_000);
+    return this.logTail.slice(0, Math.min(limit, TAIL_MAX));
+  }
+
+  subscribeLogs(listener: (items: AppLogEvent[]) => void): () => void {
+    this.emitter.on('logs', listener);
+    return () => this.emitter.off('logs', listener);
   }
 
   async heartbeat(instance: string, sample: Record<string, unknown>): Promise<void> {

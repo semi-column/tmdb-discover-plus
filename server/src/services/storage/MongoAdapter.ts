@@ -126,7 +126,7 @@ export class MongoAdapter implements IStorageAdapter {
       await mongoose.connect(this.uri);
       log.info('Connected to MongoDB');
     } catch (error) {
-      log.error('MongoDB connection error', { error: (error as Error).message });
+      log.error('MongoDB connection error', { error: error });
       throw error;
     }
   }

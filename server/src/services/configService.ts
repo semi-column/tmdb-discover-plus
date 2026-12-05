@@ -90,7 +90,7 @@ export async function getUserConfig(
     });
     return config as UserConfig | null;
   } catch (err) {
-    log.error('Storage error', { error: (err as Error).message });
+    log.error('Storage error', { error: err });
     throw err;
   }
 }
@@ -113,7 +113,7 @@ export async function saveUserConfig(config: UserConfig): Promise<UserConfig> {
   } catch (err) {
     log.warn('Failed to load existing config before save', {
       userId: safeUserId,
-      error: (err as Error).message,
+      error: err,
     });
   }
 
@@ -154,7 +154,7 @@ export async function saveUserConfig(config: UserConfig): Promise<UserConfig> {
       try {
         mergedConfig.malClientIdEncrypted = encrypt(safeKey) ?? undefined;
       } catch (err) {
-        log.error('Failed to encrypt MAL client ID', { error: (err as Error).message });
+        log.error('Failed to encrypt MAL client ID', { error: err });
       }
     }
     const { malClientId: _rawMalClientId, ...configWithoutMalClientId } = mergedConfig;
@@ -168,7 +168,7 @@ export async function saveUserConfig(config: UserConfig): Promise<UserConfig> {
       try {
         mergedConfig.simklApiKeyEncrypted = encrypt(safeKey) ?? undefined;
       } catch (err) {
-        log.error('Failed to encrypt Simkl API key', { error: (err as Error).message });
+        log.error('Failed to encrypt Simkl API key', { error: err });
       }
     }
     const { simklApiKey: _rawSimklApiKey, ...configWithoutSimklApiKey } = mergedConfig;
@@ -188,7 +188,7 @@ export async function saveUserConfig(config: UserConfig): Promise<UserConfig> {
             delete mergedConfig.preferences.apiKeysEncrypted[provider];
           }
         } catch (err) {
-          log.error(`Failed to encrypt API key for ${provider}`, { error: (err as Error).message });
+          log.error(`Failed to encrypt API key for ${provider}`, { error: err });
         }
       } else if (key === '') {
         delete mergedConfig.preferences.apiKeysEncrypted[provider];
@@ -309,7 +309,7 @@ export async function saveUserConfig(config: UserConfig): Promise<UserConfig> {
                   log.error('Failed to encrypt artwork API key', {
                     contentType: ct,
                     kind,
-                    error: (encryptError as Error).message,
+                    error: encryptError,
                   });
                 }
               } else {
@@ -374,7 +374,7 @@ export async function saveUserConfig(config: UserConfig): Promise<UserConfig> {
               } catch (encryptError) {
                 log.error('Failed to encrypt artwork API key', {
                   type,
-                  error: (encryptError as Error).message,
+                  error: encryptError,
                 });
               }
             } else {
@@ -413,7 +413,7 @@ export async function saveUserConfig(config: UserConfig): Promise<UserConfig> {
     try {
       apiKeyForHash = rawApiKey || (encryptedApiKey ? decrypt(encryptedApiKey) : null);
     } catch (err) {
-      log.error('Failed to decrypt API key during save', { error: (err as Error).message });
+      log.error('Failed to decrypt API key during save', { error: err });
     }
     if (apiKeyForHash) {
       updateData.apiKeyId = await computeApiKeyId(apiKeyForHash);
@@ -454,13 +454,13 @@ export async function saveUserConfig(config: UserConfig): Promise<UserConfig> {
     } catch (reconcileError) {
       log.error('Marketplace reconciliation after save did not complete', {
         userId: safeUserId,
-        error: (reconcileError as Error).message,
+        error: reconcileError,
       });
     }
 
     return result;
   } catch (dbError) {
-    log.error('Storage save error', { error: (dbError as Error).message });
+    log.error('Storage save error', { error: dbError });
     throw dbError;
   }
 }
@@ -510,7 +510,7 @@ export async function updateCatalogGenres(
       log.info('Persisted healed genres to storage', { userId });
     }
   } catch (err) {
-    log.error('Failed to auto-heal genres in storage', { userId, error: (err as Error).message });
+    log.error('Failed to auto-heal genres in storage', { userId, error: err });
   }
 }
 
@@ -532,7 +532,7 @@ export async function getConfigsByApiKey(
     log.debug('Found configs by apiKeyId', { count: configs.length });
     return configs;
   } catch (err) {
-    log.error('Storage error in getConfigsByApiKey', { error: (err as Error).message });
+    log.error('Storage error in getConfigsByApiKey', { error: err });
     throw err;
   }
 }
@@ -586,13 +586,13 @@ export async function deleteUserConfig(
     } catch (reconcileError) {
       log.error('Marketplace reconciliation after delete did not complete', {
         userId: safeUserId,
-        error: (reconcileError as Error).message,
+        error: reconcileError,
       });
     }
 
     return { deleted: true, userId: safeUserId };
   } catch (err) {
-    log.error('Storage delete error', { error: (err as Error).message });
+    log.error('Storage delete error', { error: err });
     throw err;
   }
 }
@@ -602,7 +602,7 @@ export async function getPublicStats(): Promise<PublicStats> {
     const storage = getStorage();
     return await storage.getPublicStats();
   } catch (error) {
-    log.error('Failed to get public stats', { error: (error as Error).message });
+    log.error('Failed to get public stats', { error: error });
     return { totalUsers: 0, totalCatalogs: 0 };
   }
 }

@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { logger } from '../utils/logger';
 
 export function toPlaceholdersFromCsv(csv, sep = ',') {
   if (!csv) return [];
@@ -38,7 +39,7 @@ export async function resolveItems(items, fetchById, search) {
           }
         }
       } catch (err) {
-        console.warn('Filter resolution failed', err);
+        logger.warn('Filter resolution failed', err);
       }
       return item;
     })

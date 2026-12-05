@@ -1,6 +1,7 @@
 import { createLogger } from '../../utils/logger.ts';
 import type {
   CounterBatch,
+  AppLogEvent,
   ErrorEvent,
   LiveBatch,
   RequestEvent,
@@ -10,6 +11,7 @@ import type {
 } from './types.ts';
 import type { LiveStore } from './liveStore.ts';
 import type { HistoryStore } from './history/types.ts';
+import { INSTANCE_ID } from './identity.ts';
 
 const log = createLogger('obs:collector');
 
@@ -17,6 +19,7 @@ const log = createLogger('obs:collector');
 export const LATENCY_BUCKETS = [10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000];
 const MAX_TAIL_PER_FLUSH = 200;
 const MAX_EVENTS_PER_FINGERPRINT_PER_FLUSH = 50;
+const MAX_LOG_BUFFER_BYTES = 8 * 1024 * 1024;
 
 export function latencyBucket(ms: number): number {
   const idx = LATENCY_BUCKETS.findIndex((bound) => ms <= bound);
@@ -52,6 +55,8 @@ export interface CollectorStats {
     tail: number;
     sampledErrors: number;
     system: number;
+    logs: number;
+    liveLogs: number;
   };
   failedWrites: { liveBatches: number; historyBatches: number; historyRecords: number };
   lastFlushAt: number;
@@ -74,6 +79,11 @@ export class Collector {
   private errorEvents: ErrorEvent[] = [];
   private errorRepresentatives = new Map<string, ErrorEvent>();
   private errorGroups = new Map<string, { count: number; first: ErrorEvent; lastTs: number }>();
+  private logs: AppLogEvent[] = [];
+  private logBytes = 0;
+  private liveLogs: AppLogEvent[] = [];
+  private liveLogBytes = 0;
+  private reportedLogDrops = 0;
   private system: SystemSample[] = [];
 
   private flushing = false;
@@ -87,6 +97,8 @@ export class Collector {
       tail: 0,
       sampledErrors: 0,
       system: 0,
+      logs: 0,
+      liveLogs: 0,
     },
     failedWrites: { liveBatches: 0, historyBatches: 0, historyRecords: 0 },
     lastFlushAt: 0,
@@ -269,6 +281,29 @@ export class Collector {
     this.errorRepresentatives.set(cohort, sample);
   }
 
+  recordLog(event: AppLogEvent): void {
+    const bytes = Buffer.byteLength(JSON.stringify(event));
+    if (
+      this.liveLogs.length >= this.opts.maxBuffer ||
+      this.liveLogBytes + bytes > MAX_LOG_BUFFER_BYTES
+    )
+      this.stats.dropped.liveLogs++;
+    else {
+      this.liveLogs.push(event);
+      this.liveLogBytes += bytes;
+    }
+    if (this.capped()) {
+      this.stats.dropped.storageCap++;
+      return;
+    }
+    if (this.logs.length >= this.opts.maxBuffer || this.logBytes + bytes > MAX_LOG_BUFFER_BYTES) {
+      this.stats.dropped.logs++;
+      return;
+    }
+    this.logs.push(event);
+    this.logBytes += bytes;
+  }
+
   recordSystem(sample: SystemSample): void {
     if (this.capped()) {
       this.stats.dropped.storageCap++;
@@ -285,7 +320,7 @@ export class Collector {
     this.stats.lastFlushError = `${message}: ${(err as Error)?.message ?? String(err)}`;
     if (Date.now() - this.lastWarnAt < 60_000) return;
     this.lastWarnAt = Date.now();
-    log.warn(message, { error: (err as Error)?.message ?? String(err) });
+    log.warn(message, { error: err });
   }
 
   async flush(): Promise<void> {
@@ -299,11 +334,27 @@ export class Collector {
       hours: this.hours,
       users: this.users,
       tail: this.tail,
+      logs: this.liveLogs,
     };
     this.minutes = new Map();
     this.hours = new Map();
     this.users = new Map();
     this.tail = [];
+    this.liveLogs = [];
+    this.liveLogBytes = 0;
+    if (this.stats.dropped.liveLogs > this.reportedLogDrops) {
+      liveBatch.logs!.push({
+        ts: Date.now(),
+        level: 'warn',
+        context: 'obs:collector',
+        message: 'Live log buffer full; events dropped',
+        data: { dropped: this.stats.dropped.liveLogs - this.reportedLogDrops },
+        requestId: '',
+        instance: INSTANCE_ID,
+        route: '',
+      });
+      this.reportedLogDrops = this.stats.dropped.liveLogs;
+    }
 
     // Keep raw buffers in place until a history store is attached.
     const history = this.history;
@@ -311,6 +362,7 @@ export class Collector {
     const upstream = history ? this.upstream : [];
     const errorEvents = history ? this.errorEvents : [];
     const errorGroups = history ? this.errorGroups : new Map();
+    const logs = history ? this.logs : [];
     const system = history ? this.system : [];
     if (history) {
       this.requests = [];
@@ -318,11 +370,17 @@ export class Collector {
       this.errorEvents = [];
       this.errorRepresentatives = new Map();
       this.errorGroups = new Map();
+      this.logs = [];
+      this.logBytes = 0;
       this.system = [];
     }
 
     try {
-      const hasLiveData = liveBatch.minutes.size || liveBatch.hours.size || liveBatch.tail.length;
+      const hasLiveData =
+        liveBatch.minutes.size ||
+        liveBatch.hours.size ||
+        liveBatch.tail.length ||
+        liveBatch.logs?.length;
       if (this.live && hasLiveData) {
         try {
           await this.live.apply(liveBatch, this.opts.hourTtlSec);
@@ -345,6 +403,7 @@ export class Collector {
                 promise: history.insertErrors(errorEvents, errorGroups),
               }
             : null,
+          logs.length ? { records: logs.length, promise: history.insertLogs(logs) } : null,
           system.length ? { records: system.length, promise: history.insertSystem(system) } : null,
         ].filter((write): write is { records: number; promise: Promise<void> } => write !== null);
         const results = await Promise.allSettled(writes.map((write) => write.promise));

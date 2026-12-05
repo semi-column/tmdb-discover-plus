@@ -7,13 +7,20 @@ import { MarketplaceEntryModel } from '../../../models/MarketplaceEntry.ts';
 import { LATENCY_BUCKETS, latencyBucket } from '../collector.ts';
 import type { TimeRange } from '../liveQueries.ts';
 import { buildHistoryOverview, buildHistoryUpstreamOverview } from './overview.ts';
-import type { ErrorEvent, RequestEvent, SystemSample, UpstreamEvent } from '../types.ts';
+import type {
+  AppLogEvent,
+  ErrorEvent,
+  RequestEvent,
+  SystemSample,
+  UpstreamEvent,
+} from '../types.ts';
 import {
   SETTABLE_ERROR_STATUSES,
   bucketForRange,
   encodeCursor,
   weightedPercentiles,
   type ErrorFilter,
+  type AppLogFilter,
   type ErrorGroupBatch,
   type HistoryStore,
   EMPTY_REQUEST_FILTER,
@@ -36,6 +43,7 @@ const C = {
   requests: 'obs_requests',
   upstream: 'obs_upstream',
   errorEvents: 'obs_error_events',
+  appLogs: 'obs_app_logs',
   errorGroups: 'obs_error_groups',
   system: 'obs_system_samples',
 } as const;
@@ -121,6 +129,7 @@ export class MongoHistory implements HistoryStore {
     await this.ensureTtl(C.requests, 'ts', retentionSec);
     await this.ensureTtl(C.upstream, 'ts', retentionSec);
     await this.ensureTtl(C.errorEvents, 'ts', retentionSec);
+    await this.ensureTtl(C.appLogs, 'ts', retentionSec);
     await this.ensureTtl(C.system, 'ts', retentionSec);
     await this.ensureTtl(C.errorGroups, 'last_seen', Math.max(this.retentionDays, 30) * 86_400);
     await Promise.all([
@@ -132,6 +141,8 @@ export class MongoHistory implements HistoryStore {
       this.coll(C.upstream).createIndex({ request_id: 1 }),
       this.coll(C.errorEvents).createIndex({ fingerprint: 1, ts: -1 }),
       this.coll(C.errorEvents).createIndex({ request_id: 1 }),
+      this.coll(C.appLogs).createIndex({ request_id: 1, ts: 1 }),
+      this.coll(C.appLogs).createIndex({ context: 1, ts: -1 }),
     ]);
   }
 
@@ -142,16 +153,23 @@ export class MongoHistory implements HistoryStore {
     for (let i = 0; i < this.retentionDays + 1; i++) {
       const { totalBytes } = await this.storageInfo();
       if (totalBytes <= this.capBytes) break;
-      const oldest = await this.coll(C.requests)
-        .find({}, { projection: { ts: 1 } })
-        .sort({ ts: 1 })
-        .limit(1)
-        .next();
-      const oldestTs = oldest?.ts instanceof Date ? oldest.ts.getTime() : null;
-      if (oldestTs === null || oldestTs >= today) break;
+      const oldestRows = await Promise.all(
+        [C.requests, C.upstream, C.errorEvents, C.appLogs, C.system].map((name) =>
+          this.coll(name)
+            .find({}, { projection: { ts: 1 } })
+            .sort({ ts: 1 })
+            .limit(1)
+            .next()
+        )
+      );
+      const oldestTs = oldestRows
+        .map((row) => (row?.ts instanceof Date ? row.ts.getTime() : null))
+        .filter((ts): ts is number => ts !== null)
+        .sort((a, b) => a - b)[0];
+      if (oldestTs === undefined || oldestTs >= today) break;
       const cutoff = new Date(Math.floor(oldestTs / DAY_MS) * DAY_MS + DAY_MS);
       await Promise.all(
-        [C.requests, C.upstream, C.errorEvents].map((name) =>
+        [C.requests, C.upstream, C.errorEvents, C.appLogs, C.system].map((name) =>
           this.coll(name).deleteMany({ ts: { $lt: cutoff } })
         )
       );
@@ -283,6 +301,41 @@ export class MongoHistory implements HistoryStore {
     }
   }
 
+  async insertLogs(events: AppLogEvent[]): Promise<void> {
+    if (!events.length) return;
+    await this.coll(C.appLogs).insertMany(
+      events.map((e) => ({
+        ts: new Date(e.ts),
+        level: e.level,
+        context: e.context,
+        message: e.message,
+        data: e.data,
+        request_id: e.requestId,
+        instance: e.instance,
+        route: e.route,
+      })),
+      { ordered: false }
+    );
+  }
+
+  async listLogs(range: TimeRange, filter: AppLogFilter, limit: number) {
+    const query: Doc = { ts: { $gte: new Date(range.from), $lte: new Date(range.to) } };
+    if (filter.level) query.level = filter.level;
+    if (filter.context) query.context = filter.context;
+    if (filter.requestId) query.request_id = filter.requestId;
+    if (filter.q) {
+      query.$or = [
+        { message: { $regex: escapeRegex(filter.q), $options: 'i' } },
+        { context: { $regex: escapeRegex(filter.q), $options: 'i' } },
+      ];
+    }
+    return this.coll(C.appLogs)
+      .find(query, { projection: { _id: 0 } })
+      .sort({ ts: -1 })
+      .limit(limit)
+      .toArray();
+  }
+
   async insertSystem(samples: SystemSample[]): Promise<void> {
     if (!samples.length) return;
     await this.coll(C.system).insertMany(
@@ -403,7 +456,7 @@ export class MongoHistory implements HistoryStore {
   }
 
   async getTrace(requestId: string) {
-    const [requests, upstream, events] = await Promise.all([
+    const [requests, upstream, events, logs] = await Promise.all([
       this.coll(C.requests)
         .find({ request_id: requestId }, { projection: { _id: 0 } })
         .sort({ ts: -1 })
@@ -419,6 +472,11 @@ export class MongoHistory implements HistoryStore {
         .sort({ ts: 1 })
         .limit(200)
         .toArray(),
+      this.coll(C.appLogs)
+        .find({ request_id: requestId }, { projection: { _id: 0 } })
+        .sort({ ts: 1 })
+        .limit(200)
+        .toArray(),
     ]);
     const groups = await this.coll(C.errorGroups)
       .find({ _id: { $in: [...new Set(events.map((e) => e.fingerprint))] } } as Doc)
@@ -430,7 +488,7 @@ export class MongoHistory implements HistoryStore {
       context: byFp.get(e.fingerprint)?.context ?? '',
       status: byFp.get(e.fingerprint)?.status ?? '',
     }));
-    return { requests, upstream, errors };
+    return { requests, upstream, errors, logs };
   }
 
   /** Group equal durations, not histogram bounds, so every retained observation remains exact. */

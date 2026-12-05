@@ -65,7 +65,7 @@ function handleRouteError(res: Response, context: string, error: unknown): void 
     return;
   }
   const err = error instanceof Error ? error : new Error('Unknown error');
-  log.error('Marketplace route error', { context, error: err.message });
+  log.error('Marketplace route error', { context, error: err });
   sendError(res, 500, ErrorCodes.INTERNAL_ERROR, safeErrorMessage(err));
 }
 

@@ -30,9 +30,7 @@ export async function initCache(): Promise<CacheWrapper> {
       // Serve cache misses until Redis is ready instead of pinning this pod to memory.
       redis
         .connect()
-        .catch((error: Error) =>
-          log.warn('Cache Redis connection stopped', { error: error.message })
-        );
+        .catch((error: Error) => log.warn('Cache Redis connection stopped', { error: error }));
       return redis;
     },
     createMemory: () => new MemoryAdapter(),

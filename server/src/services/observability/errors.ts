@@ -60,6 +60,8 @@ export function extractHttpStatus(data: Record<string, unknown> | null): number 
     ) {
       return value.statusCode;
     }
+    if (value && typeof value === 'object' && 'status' in value && typeof value.status === 'number')
+      return value.status;
   }
   return undefined;
 }
@@ -111,6 +113,7 @@ export function extractDetail(data: Record<string, unknown> | null): {
 }
 
 export function classifyError(message: string, data: Record<string, unknown> | null): string {
+  if (data?.classification === 'frontend') return 'frontend';
   if (data?.classification === 'user_config') return 'user_config';
   const { detail } = extractDetail(data);
   if (/invalid api key|collection id required/i.test(`${message} ${detail}`)) return 'user_config';

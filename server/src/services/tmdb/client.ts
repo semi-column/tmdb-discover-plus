@@ -45,7 +45,7 @@ async function cacheApiKeyStatus(apiKey: string, valid: boolean): Promise<void> 
   await getCache().set(
     apiKeyStatusCacheKey(apiKeyId),
     valid ? 'valid' : 'invalid',
-    CACHE_TTLS.TMDB_API_KEY_STATUS
+    valid ? 3_600 : CACHE_TTLS.TMDB_API_KEY_STATUS
   );
 }
 
@@ -505,7 +505,7 @@ async function _tmdbFetchInner(
     try {
       await cache.setError(cacheKey, errorType, lastError!.message);
     } catch (e) {
-      log.debug('Failed to cache error response', {
+      log.warn('Failed to cache error response', {
         cacheKey: cacheKey.slice(0, 60),
         error: e,
       });

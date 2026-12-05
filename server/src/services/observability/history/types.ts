@@ -1,6 +1,12 @@
 import { hashIdentifier } from '../identity.ts';
 import type { TimeRange } from '../liveQueries.ts';
-import type { ErrorEvent, RequestEvent, SystemSample, UpstreamEvent } from '../types.ts';
+import type {
+  AppLogEvent,
+  ErrorEvent,
+  RequestEvent,
+  SystemSample,
+  UpstreamEvent,
+} from '../types.ts';
 import type { HistoryOverview, HistoryUpstreamOverview } from './overview.ts';
 import type { CacheStats } from './cache.ts';
 
@@ -12,12 +18,19 @@ export interface ErrorGroupBatch {
   lastTs: number;
 }
 
+export interface AppLogFilter {
+  level?: AppLogEvent['level'];
+  context?: string;
+  q?: string;
+  requestId?: string;
+}
+
 export type ExcludableColumn =
   'route' | 'method' | 'source' | 'resource' | 'content_type' | 'client' | 'country' | 'instance';
 
 /** Backend-neutral request filters, parsed and validated once from the query string. */
 export interface RequestFilter {
-  exact: Partial<Record<ExcludableColumn | 'request_id' | 'user_hash', string>>;
+  exact: Partial<Record<ExcludableColumn | 'request_id' | 'user_hash' | 'ip_hash' | 'ua', string>>;
   /** "is not" filters: rows whose column equals any listed value are dropped. */
   exclude: Partial<Record<ExcludableColumn, string[]>>;
   statusMin?: number;
@@ -69,6 +82,9 @@ export const REQUEST_GROUP_COLUMNS = {
   country: 'country',
   colo: 'colo',
   instance: 'instance',
+  configHash: 'user_hash',
+  ipHash: 'ip_hash',
+  userAgent: 'ua',
 } as const;
 export type RequestGroupColumn = (typeof REQUEST_GROUP_COLUMNS)[keyof typeof REQUEST_GROUP_COLUMNS];
 export const REQUEST_GROUP_LIMIT = 50;
@@ -159,7 +175,13 @@ export interface StorageInfo {
   capBytes: number | null;
   paused: boolean;
   /** In-memory history only: events held vs. capacity. */
-  memory?: { requests: number; upstream: number; errorEvents: number; capacity: number };
+  memory?: {
+    requests: number;
+    upstream: number;
+    errorEvents: number;
+    logs: number;
+    capacity: number;
+  };
 }
 
 export interface HistoryStore {
@@ -175,7 +197,13 @@ export interface HistoryStore {
   insertRequests(events: RequestEvent[]): Promise<void>;
   insertUpstream(events: UpstreamEvent[]): Promise<void>;
   insertErrors(events: ErrorEvent[], groups: Map<string, ErrorGroupBatch>): Promise<void>;
+  insertLogs(events: AppLogEvent[]): Promise<void>;
   insertSystem(samples: SystemSample[]): Promise<void>;
+  listLogs(
+    range: TimeRange,
+    filter: AppLogFilter,
+    limit: number
+  ): Promise<Record<string, unknown>[]>;
 
   listRequests(
     range: TimeRange,
@@ -192,6 +220,7 @@ export interface HistoryStore {
     requests: Record<string, unknown>[];
     upstream: Record<string, unknown>[];
     errors: Record<string, unknown>[];
+    logs: Record<string, unknown>[];
   }>;
   routeStats(range: TimeRange): Promise<Record<string, unknown>[]>;
   cacheStats(range: TimeRange, filter: RequestFilter, by: 'route' | 'path'): Promise<CacheStats>;
@@ -277,6 +306,8 @@ export function parseRequestFilter(raw: Record<string, unknown>): RequestFilter 
     ['instance', 'instance'],
     ['requestId', 'request_id'],
     ['userHash', 'user_hash'],
+    ['ipHash', 'ip_hash'],
+    ['userAgent', 'ua'],
   ];
   for (const [param, field] of exactKeys) {
     const value = text(param);

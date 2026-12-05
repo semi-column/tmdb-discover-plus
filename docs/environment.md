@@ -322,6 +322,30 @@ and source availability depend on instance/user configuration.
 | `DISABLE_RATE_LIMIT` | Disable app rate limits only in `development`/`test`; ignored in production   | `false` |
 | `ADDON_VARIANT`      | `nightly` changes addon identity/name and resource defaults; unset for stable | Stable  |
 
+Useful diagnostics are enabled by default; no debug flags are needed.
+`info` records request outcomes, storage mutations, cache invalidation and job
+completion. `warn` records recoverable failures, degraded fallbacks and slow
+storage operations. `error` records failed operations and server errors.
+Expected client 4xx responses remain informational request summaries, avoiding
+duplicate rate-limit warning floods. Shared fallback warnings retain the first
+error each minute and report suppressed recurrences on the next warning.
+Normal cache hits and successful individual provider fetches remain debug-only.
+Reference-data and optional analytics fallbacks identify the unavailable source
+instead of silently returning empty data.
+
+Errors retain sanitized stacks, status/code and nested causes. Request summaries
+include cache outcomes, stage timings, upstream counts and diagnostic counts;
+storage reads/writes and artwork resolution are timed in request traces.
+Premature client disconnects are logged and traced as synthetic status 499
+(the actual response header status is retained in the log), not as completed
+successful requests.
+Ratings refreshes and cache warming include job IDs and durations. Ratings
+distinguish fresh/unchanged/degraded/failed outcomes; warming reports completed,
+partial or degraded work with warmed/failed/skipped counts. Fallback data is not
+reported as a successful refresh. Credentials, cookies, search/filter/config bodies and
+private URL parameters are redacted; user IDs, client IPs and cache keys are
+keyed hashes. Log values, nesting and buffers are bounded.
+
 ## Admin Dashboard & Observability
 
 Production admin UI: `/admin`. It returns 404 unless a valid admin setup is
@@ -349,7 +373,7 @@ the repository root. See [admin setup](self-hosting.md#admin-dashboard-and-cache
 for container commands and TOTP. Invalid hashes/TOTP settings disable admin
 access and are reported in startup logs. Admin sessions last eight hours.
 
-Collection is opt-in with admin credentials. Request/error/upstream history
+Collection is opt-in with admin credentials. Request/error/upstream/application-log history
 uses the application database, not an additional database service:
 
 | Setup          | History                                               | Live counters/tail                          |
@@ -361,6 +385,36 @@ uses the application database, not an additional database service:
 History initialization can fall back to bounded memory if database history
 tables/indexes cannot be opened; check the dashboard persistence indicator.
 History caps do not delete ordinary application data.
+
+The Application logs panel stores redacted logger events alongside request
+history and links request-scoped entries into traces. All info/warn/error events
+are collected independently of the stdout `LOG_LEVEL`; stdout still respects
+that explicit setting. Startup and internal observability failures are included.
+Admins can temporarily enable debug output for one hour; a Redis-backed live store applies the switch
+across instances, while the in-memory live store applies it only to that
+instance. The switch fails closed when Redis is unavailable and has a local
+one-hour safety deadline.
+
+Live application logs use the authenticated SSE stream, published across pods
+through Redis when configured (otherwise this process). Events arrive in roughly
+five-second batches, with a bounded 500-event tail/backlog. History is the source
+for longer investigations. Disconnects and full live buffers show gap/drop
+notices; slow stream readers are disconnected rather than buffered indefinitely.
+Each pending history/live log buffer is bounded to 8 MiB as well as the record
+limit. Storage-cap pauses do not stop live log delivery, but persistence and live
+delivery remain best-effort during outages; collector counters expose losses.
+Admin polling/probes and telemetry intake do not create request-summary log loops.
+
+Browser info/warn/error diagnostics, React boundary crashes and unhandled
+errors/rejections are reported automatically to `/api/client-logs`. Only
+allow-listed diagnostic fields are sent, never arbitrary logger arguments,
+configuration or auth tokens. API errors preserve the server request ID for
+trace linkage. Reports are explicitly marked untrusted/frontend, require
+same-origin/custom-header requests, and accept at most 12 KiB per report,
+20 reports per IP/minute and 1,000 per process/minute. Browser deduplication and
+a 20/minute budget also bound traffic. Delivery failures remain visible in the
+browser console without recursive reporting. These safeguards remain enabled
+even when development app rate limits are disabled.
 
 The admin Caching tab reports the actual history, cache and live-counter backends
 separately, retention/storage limits, and matching retained timestamp bounds.

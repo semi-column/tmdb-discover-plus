@@ -1,4 +1,4 @@
-import { createLogger } from '../../utils/logger.ts';
+import { createLogger, logRepeatedFailure } from '../../utils/logger.ts';
 import {
   trackCacheOperation,
   trackCacheRead,
@@ -142,9 +142,9 @@ export class CacheWrapper {
           trackCacheRead(cacheReadLayer(key), 'readErrors');
           log.warn('Malformed cache wrapper entry, cleaning up', { key: storageKey });
           await this.adapter.del(storageKey).catch((e) =>
-            log.debug('Cache del failed during corruption cleanup', {
+            log.warn('Cache del failed during corruption cleanup', {
               key: storageKey,
-              error: e.message,
+              error: e,
             })
           );
           await this.adapter
@@ -161,9 +161,9 @@ export class CacheWrapper {
               ERROR_TTLS.CACHE_CORRUPTED
             )
             .catch((e) =>
-              log.debug('Cache set failed during corruption cleanup', {
+              log.warn('Cache set failed during corruption cleanup', {
                 key: storageKey,
-                error: e.message,
+                error: e,
               })
             );
           return null;
@@ -210,12 +210,16 @@ export class CacheWrapper {
       trackCacheRead(cacheReadLayer(key), 'readErrors');
       const errMsg = (err as Error).message ?? '';
       if (
+        err instanceof SyntaxError ||
         errMsg.includes('JSON') ||
         errMsg.includes('parse') ||
         errMsg.includes('Unexpected token')
       ) {
         this.stats.corruptedEntries++;
-        log.warn('Corrupted cache entry detected, cleaning up', { key: storageKey });
+        logRepeatedFailure('CacheWrapper', 'Corrupted cache entry; cleaning up', err, {
+          key: storageKey,
+          layer: cacheReadLayer(key),
+        });
         try {
           await this.adapter.del(storageKey);
           await this.adapter.set(
@@ -231,11 +235,21 @@ export class CacheWrapper {
             ERROR_TTLS.CACHE_CORRUPTED
           );
         } catch (e) {
-          log.debug('Cache cleanup failed after corruption', {
+          log.warn('Cache cleanup failed after corruption', {
             key: storageKey,
-            error: (e as Error).message,
+            error: e,
           });
         }
+      } else {
+        logRepeatedFailure(
+          'CacheWrapper',
+          `Cache read failed (${cacheReadLayer(key)}); treating as miss`,
+          err,
+          {
+            key: storageKey,
+            layer: cacheReadLayer(key),
+          }
+        );
       }
       return null;
     }
@@ -265,19 +279,15 @@ export class CacheWrapper {
     } catch (err) {
       this.stats.errors++;
       trackCacheOperation('errors');
-      const errMsg = (err as Error).message ?? '';
-      if (
-        errMsg.includes('ECONNREFUSED') ||
-        errMsg.includes('ECONNRESET') ||
-        errMsg.includes('ENOTCONN') ||
-        errMsg.includes('connection')
-      ) {
-        log.warn('Cache adapter connection issue, skipping set', {
-          key: storageKey.substring(0, 60),
-        });
-        return;
-      }
-      log.warn('Cache set failed', { key: storageKey, error: errMsg });
+      logRepeatedFailure(
+        'CacheWrapper',
+        `Cache write failed (${cacheReadLayer(key)}); skipping cache write`,
+        err,
+        {
+          key: storageKey,
+          layer: cacheReadLayer(key),
+        }
+      );
     }
   }
   async setError(key: string, errorType: CacheErrorType, errorMessage: string): Promise<void> {
@@ -298,8 +308,11 @@ export class CacheWrapper {
       trackCacheOperation('writes');
       log.debug('Cached error result', { key: storageKey.substring(0, 80), errorType, ttl });
     } catch (err) {
+      this.stats.errors++;
       trackCacheOperation('errors');
-      log.warn('Failed to cache error', { error: (err as Error).message });
+      logRepeatedFailure('CacheWrapper', 'Failed to cache error result', err, {
+        layer: cacheReadLayer(key),
+      });
     }
   }
   async del(key: string): Promise<void> {
@@ -307,8 +320,12 @@ export class CacheWrapper {
       await this.adapter.del(this._prefixKey(key));
       trackCacheOperation('deletes');
     } catch (err) {
+      this.stats.errors++;
       trackCacheOperation('errors');
-      log.warn('Cache del failed', { key, error: (err as Error).message });
+      logRepeatedFailure('CacheWrapper', 'Cache delete failed', err, {
+        key,
+        layer: cacheReadLayer(key),
+      });
     }
   }
   async wrap(
@@ -435,7 +452,15 @@ export class CacheWrapper {
     entry.promise
       .catch((err: unknown) => {
         if (!entry.signal?.aborted) {
-          log.debug('Background refresh failed', { key: key.substring(0, 80), error: err });
+          logRepeatedFailure(
+            'CacheWrapper',
+            `Background refresh failed (${cacheReadLayer(key)}); retaining stale data`,
+            err,
+            {
+              key,
+              layer: cacheReadLayer(key),
+            }
+          );
         }
       })
       .finally(() => {

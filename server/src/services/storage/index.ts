@@ -4,6 +4,7 @@ import { createLogger } from '../../utils/logger.ts';
 import { config } from '../../config.ts';
 import type { IStorageAdapter } from '../../types/index.ts';
 import { synchronizeConfigWrites } from '../../infrastructure/configInvalidation.ts';
+import { observeStorage } from './observability.ts';
 
 const log = createLogger('StorageFactory');
 
@@ -53,6 +54,7 @@ export async function initStorage(): Promise<IStorageAdapter> {
 
   await storageInstance.connect();
   synchronizeConfigWrites(storageInstance);
+  storageInstance = observeStorage(storageInstance, storageDriver!);
   return storageInstance;
 }
 

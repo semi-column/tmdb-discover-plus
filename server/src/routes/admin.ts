@@ -124,7 +124,8 @@ function isLongRangeQuery(query: Request['query']): boolean {
 
 function longRangeCacheKey(req: Request): string | null {
   // Error groups can be re-triaged (PATCH) at any time, so always read them live.
-  if (req.method !== 'GET' || req.path.startsWith('/errors')) return null;
+  if (req.method !== 'GET' || req.path.startsWith('/errors') || req.path.startsWith('/logs'))
+    return null;
   // Without history, handlers answer 503 through `res` directly; nothing to share.
   if (!getHistory()) return null;
   if (!isLongRangeQuery(req.query)) return null;
@@ -365,7 +366,7 @@ router.get(
       };
     } catch (error) {
       log.warn('History overview failed; falling back to Redis live aggregates', {
-        error: (error as Error).message,
+        error: error,
       });
       return liveFallback();
     }
@@ -556,6 +557,67 @@ router.get(
 );
 
 router.get(
+  '/logs',
+  handle(async (req, res) => {
+    const history = requireHistory(res);
+    if (!history) return;
+    const raw = req.query;
+    const level =
+      typeof raw.level === 'string' && ['debug', 'info', 'warn', 'error'].includes(raw.level)
+        ? (raw.level as 'debug' | 'info' | 'warn' | 'error')
+        : undefined;
+    if (raw.level !== undefined && !level)
+      throw new RangeError('level must be debug, info, warn, or error');
+    const text = (key: string, max: number) => {
+      const value = raw[key];
+      if (value === undefined) return undefined;
+      if (typeof value !== 'string' || value.length > max)
+        throw new RangeError(`${key} is invalid`);
+      return value.trim() || undefined;
+    };
+    const limit = raw.limit === undefined ? 200 : Number(raw.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500)
+      throw new RangeError('limit must be an integer from 1 to 500');
+    return {
+      rows: await history.listLogs(
+        parseRange(raw, retention()),
+        {
+          level,
+          context: text('context', 64),
+          q: text('q', 300),
+          requestId: text('requestId', 128),
+        },
+        limit
+      ),
+    };
+  })
+);
+
+router.get(
+  '/logging',
+  handle(async () => ({
+    debugEnabled: await (await getLiveStore()).hasFlag('logs:debug'),
+    debugDurationSeconds: 3600,
+  }))
+);
+
+router.patch(
+  '/logging',
+  handle(async (req) => {
+    const enabled = (req.body as { debugEnabled?: unknown } | undefined)?.debugEnabled;
+    if (typeof enabled !== 'boolean') throw new RangeError('debugEnabled must be a boolean');
+    const live = await getLiveStore();
+    if (enabled) await live.setFlag('logs:debug', 3600);
+    else await live.del('logs:debug');
+    log.info('Admin changed runtime debug logging', {
+      enabled,
+      durationSeconds: enabled ? 3600 : 0,
+    });
+    return { debugEnabled: enabled, debugDurationSeconds: enabled ? 3600 : 0 };
+  })
+);
+
+router.get(
   '/system',
   handle(async (req) => {
     const range = parseRange(req.query, retention());
@@ -637,11 +699,44 @@ router.get('/live', async (req, res) => {
     'X-Accel-Buffering': 'no',
   });
   const send = (event: string, data: unknown) => {
-    if (!closed) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    if (closed) return;
+    const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    if (res.writableLength + Buffer.byteLength(payload) > 8 * 1024 * 1024) {
+      log.warn('Closing slow admin live stream; reconnect requires bounded backlog', {
+        queuedBytes: res.writableLength,
+      });
+      close();
+      return;
+    }
+    res.write(payload);
   };
-  send('backlog', await live.readTail(100).catch(() => [] as TailItem[]));
+  const stopRequests = live.subscribe((items) => send('requests', items));
+  const stopLogs = live.subscribeLogs(
+    (items) => send('logs', items),
+    () => {
+      send('gap', { message: 'Log subscription interrupted. Check history for missed events.' });
+      close();
+    }
+  );
+  unsubscribe = () => {
+    stopRequests();
+    stopLogs();
+  };
+  if (closed) {
+    unsubscribe();
+    return;
+  }
+  try {
+    const [requests, logs] = await Promise.all([live.readTail(100), live.readLogTail(500)]);
+    send('backlog', requests);
+    send('log-backlog', logs);
+  } catch (error) {
+    log.warn('Live stream backlog unavailable', { error });
+    send('gap', {
+      message: 'Backlog unavailable. Check application-log history for missed events.',
+    });
+  }
   if (closed) return;
-  unsubscribe = live.subscribe((items) => send('requests', items));
   heartbeat = setInterval(() => !closed && res.write(': ping\n\n'), 15_000);
 });
 

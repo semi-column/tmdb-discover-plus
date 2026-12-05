@@ -75,6 +75,8 @@ export function System({ range, rangeParams = { range }, onSelectRange, meta }) 
                 <th className="num">Loop p99</th>
                 <th>TMDB circuit</th>
                 <th>Cache</th>
+                <th>Config cache</th>
+                <th>TMDB queue</th>
                 <th>Collector loss / failures</th>
               </tr>
             </thead>
@@ -109,6 +111,33 @@ export function System({ range, rangeParams = { range }, onSelectRange, meta }) 
                         )}
                       </td>
                       <td className="mono">{s?.cache?.driver ?? '–'}</td>
+                      <td>
+                        {s?.configCache ? (
+                          <>
+                            {fmtInt(s.configCache.size)} / {fmtInt(s.configCache.maxSize)}
+                            <span className="adm-muted">
+                              {' '}
+                              · {fmtInt(s.configCache.hits)} hits ·{' '}
+                              {fmtInt(s.configCache.evictions)} evictions
+                            </span>
+                          </>
+                        ) : (
+                          '–'
+                        )}
+                      </td>
+                      <td>
+                        {s?.tmdbThrottle ? (
+                          <>
+                            {fmtInt(s.tmdbThrottle.queueDepth)} queued
+                            <span className="adm-muted">
+                              {' '}
+                              · avg wait {fmtMs(s.tmdbThrottle.avgWaitMs)}
+                            </span>
+                          </>
+                        ) : (
+                          '–'
+                        )}
+                      </td>
                       <td>
                         {s?.collector ? (
                           <details>

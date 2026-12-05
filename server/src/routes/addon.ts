@@ -192,7 +192,7 @@ router.use('/:userId', async (req, res, next) => {
     if (res.headersSent || res.destroyed) return;
     if (sendAddonWorkLimit(error, res)) return;
     if (isRequestAborted()) return;
-    log.error('Addon API key validation failed', { error: (error as Error).message });
+    log.error('Addon API key validation failed', { error: error });
     res.set('Cache-Control', 'no-store');
     return sendError(res, 503, ErrorCodes.TMDB_UNAVAILABLE, 'Could not verify TMDB API key');
   }
@@ -359,7 +359,7 @@ async function resolveGenreFilter(
       log.debug('No genre mapping found, using stored filters', { selected });
     }
   } catch (err) {
-    log.warn('Error mapping extra.genre to IDs', { error: (err as Error).message });
+    log.warn('Error mapping extra.genre to IDs', { error: err });
   }
 }
 

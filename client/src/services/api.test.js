@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+vi.mock('../utils/logger', () => ({
+  logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() },
+}));
+
 let ApiService;
 let api;
 
@@ -96,6 +100,18 @@ describe('ApiService', () => {
       expect(err.code).toBe('VALIDATION_ERROR');
       expect(err.status).toBe(422);
     }
+  });
+
+  it('preserves the server request ID on an API error for log-to-trace linkage', async () => {
+    globalThis.fetch.mockResolvedValue({
+      ok: false,
+      status: 422,
+      json: async () => ({ error: 'Validation failed', requestId: 'request-linked' }),
+    });
+    await expect(api.request('/bad')).rejects.toMatchObject({
+      status: 422,
+      requestId: 'request-linked',
+    });
   });
 
   it('persists token in localStorage when rememberMe is true', () => {

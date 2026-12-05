@@ -16,6 +16,7 @@ import { Caching } from './pages/Caching.jsx';
 import { System } from './pages/System.jsx';
 import { Diagnostics } from './pages/Diagnostics.jsx';
 import { Security } from './pages/Security.jsx';
+import { Logs } from './pages/Logs.jsx';
 import {
   Activity,
   ArrowUpRight,
@@ -32,6 +33,7 @@ import {
   Route,
   ShieldCheck,
   LogOut,
+  ScrollText,
 } from 'lucide-react';
 
 const PAGES = [
@@ -40,6 +42,7 @@ const PAGES = [
   ['errors', 'Errors', FileWarning],
   ['upstreams', 'Dependencies', Network],
   ['live', 'Live tail', Radio],
+  ['logs', 'Application logs', ScrollText],
   ['usage', 'Usage', ChartNoAxesCombined],
   ['caching', 'Caching', Database],
   ['system', 'System', Cpu],
@@ -166,6 +169,7 @@ function Dashboard({ onLogout }) {
     overview: <Overview {...pageProps} />,
     requests: <Requests {...pageProps} />,
     live: <Live {...pageProps} />,
+    logs: <Logs {...pageProps} />,
     errors: <Errors {...pageProps} />,
     upstreams: <Upstreams {...pageProps} />,
     usage: <Usage {...pageProps} />,

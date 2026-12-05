@@ -111,6 +111,7 @@ vi.mock('../../src/services/simkl/index.ts', () => ({
 vi.mock('../../src/config.ts', () => ({
   config: {
     logging: { level: 'error', format: 'text' },
+    encryption: { key: 'test-logging-salt' },
     cache: { redisUrl: '' },
     features: { disableRateLimit: true },
     addon: { variant: '' },

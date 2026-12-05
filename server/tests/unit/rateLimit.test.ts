@@ -10,6 +10,8 @@ vi.mock('../../src/config.ts', () => ({
     features: { disableRateLimit: false },
     cache: { redisUrl: '' },
     logging: { level: 'error', format: 'text' },
+    encryption: { key: 'test-logging-salt' },
+    trustCloudflareHeaders: true,
   },
 }));
 
@@ -131,6 +133,24 @@ describe('request rate policies', () => {
     expect(response.body.policy).toBe('addonIp');
     expect(loadConfig).toHaveBeenCalledTimes(3000);
   }, 30_000);
+
+  it('keys per-IP limits by the trusted Cloudflare visitor IP, not its shared edge', async () => {
+    const server = await app();
+    const send = (address: string) =>
+      Promise.all(
+        Array.from({ length: 301 }, () =>
+          request(server)
+            .get('/api/test')
+            .set('X-Forwarded-For', '172.68.79.220')
+            .set('CF-Connecting-IP', address)
+        )
+      );
+    const first = await send('198.51.100.11');
+    expect(first.filter((response) => response.status === 200)).toHaveLength(300);
+    expect(first.find((response) => response.status === 429)?.body.policy).toBe('api');
+    const second = await send('198.51.100.12');
+    expect(second.filter((response) => response.status === 200)).toHaveLength(300);
+  });
 
   it('blocks ID rotation before storage after 30 missing-ID lookups', async () => {
     const server = await app();

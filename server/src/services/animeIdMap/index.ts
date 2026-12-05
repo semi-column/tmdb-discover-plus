@@ -105,7 +105,7 @@ async function fetchAnimeList(): Promise<AnimeIdEntry[] | null> {
 
     return data;
   } catch (err) {
-    log.error('error fetching anime-lists', { error: (err as Error).message });
+    log.error('error fetching anime-lists', { error: err });
     return null;
   }
 }
@@ -124,7 +124,7 @@ export async function initAnimeIdMap(): Promise<void> {
   if (refreshTimer) clearInterval(refreshTimer);
   refreshTimer = setInterval(() => {
     loadAndBuild().catch((err) => {
-      log.error('anime ID map refresh failed', { error: (err as Error).message });
+      log.error('anime ID map refresh failed', { error: err });
     });
   }, REFRESH_INTERVAL_MS);
 }

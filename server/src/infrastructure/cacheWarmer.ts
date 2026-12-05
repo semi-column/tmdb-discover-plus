@@ -1,4 +1,5 @@
 import { createLogger } from '../utils/logger.ts';
+import { randomUUID } from 'node:crypto';
 import { config } from '../config.ts';
 import * as tmdb from '../services/tmdb/index.ts';
 import * as imdb from '../services/imdb/index.ts';
@@ -20,7 +21,8 @@ export async function warmEssentialCaches(apiKey: string | null): Promise<{
   }
 
   const startTime = Date.now();
-  log.info('Starting essential cache warming...');
+  const jobId = randomUUID();
+  log.info('Starting essential cache warming', { jobId });
 
   const tasks: { name: string; fn: () => Promise<unknown> }[] = [
     { name: 'movie_genres', fn: () => tmdb.getGenres(apiKey, 'movie') },
@@ -59,6 +61,7 @@ export async function warmEssentialCaches(apiKey: string | null): Promise<{
   let failed = 0;
   let skippedTasks = 0;
   const warmTask = async (task: (typeof tasks)[number]) => {
+    const taskStarted = performance.now();
     const work = startOpportunisticWork(async () => {
       await task.fn();
       throwIfRequestAborted();
@@ -70,7 +73,11 @@ export async function warmEssentialCaches(apiKey: string | null): Promise<{
     try {
       await work.promise;
       warmed++;
-      log.debug(`Warmed: ${task.name}`);
+      log.info('Cache warming task completed', {
+        jobId,
+        task: task.name,
+        durationMs: Math.round(performance.now() - taskStarted),
+      });
     } catch (error) {
       if (
         error &&
@@ -83,7 +90,9 @@ export async function warmEssentialCaches(apiKey: string | null): Promise<{
       }
       failed++;
       log.warn(`Failed to warm: ${task.name}`, {
-        error: error instanceof Error ? error.message : String(error),
+        jobId,
+        durationMs: Math.round(performance.now() - taskStarted),
+        error,
       });
     }
   };
@@ -99,6 +108,13 @@ export async function warmEssentialCaches(apiKey: string | null): Promise<{
   }
 
   const elapsed = Date.now() - startTime;
-  log.info('Cache warming complete', { warmed, failed, skippedTasks, elapsedMs: elapsed });
+  log[failed ? 'warn' : 'info']('Cache warming complete', {
+    jobId,
+    outcome: failed ? 'degraded' : skippedTasks ? 'partial' : 'completed',
+    warmed,
+    failed,
+    skippedTasks,
+    elapsedMs: elapsed,
+  });
   return { warmed, failed, skippedTasks, elapsedMs: elapsed };
 }

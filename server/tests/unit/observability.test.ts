@@ -354,6 +354,66 @@ describe('client and upstream classification', () => {
 });
 
 describe('collector + live store', () => {
+  it('streams logs before history is attached and reports bounded-buffer drops explicitly', async () => {
+    const collector = new Collector({
+      sampleRate: 1,
+      slowMs: 1000,
+      maxBuffer: 2,
+      hourTtlSec: 3600,
+    });
+    const live = new MemoryLiveStore();
+    collector.setLiveStore(live);
+    const listener = vi.fn();
+    const stop = live.subscribeLogs(listener);
+    const event = {
+      ts: Date.now(),
+      level: 'info' as const,
+      context: 'job',
+      message: 'Finished',
+      data: null,
+      requestId: 'r1',
+      instance: 'i1',
+      route: '',
+    };
+    collector.recordLog(event);
+    collector.recordLog({ ...event, message: 'Second' });
+    collector.recordLog({ ...event, message: 'Third' });
+    await collector.flush();
+    expect(listener).toHaveBeenCalledOnce();
+    expect(listener.mock.calls[0][0]).toHaveLength(3);
+    expect(listener.mock.calls[0][0][2]).toMatchObject({
+      level: 'warn',
+      message: 'Live log buffer full; events dropped',
+      data: { dropped: 1 },
+    });
+    expect(collector.stats.dropped).toMatchObject({ logs: 1, liveLogs: 1 });
+    expect(await live.readLogTail(500)).toHaveLength(3);
+    stop();
+    collector.recordLog(event);
+    await collector.flush();
+    expect(listener).toHaveBeenCalledOnce();
+  });
+
+  it('enforces the 8 MiB log-buffer byte budget, not only the record count', async () => {
+    const collector = new Collector({
+      sampleRate: 1,
+      slowMs: 1000,
+      maxBuffer: 20_000,
+      hourTtlSec: 3600,
+    });
+    collector.recordLog({
+      ts: Date.now(),
+      level: 'error',
+      context: 'test',
+      message: 'Oversized',
+      data: { value: 'x'.repeat(8 * 1024 * 1024) },
+      requestId: '',
+      instance: 'i1',
+      route: '',
+    });
+    expect(collector.stats.dropped).toMatchObject({ logs: 1, liveLogs: 1 });
+  });
+
   const base = {
     requestId: 'r1',
     instance: 'i1',

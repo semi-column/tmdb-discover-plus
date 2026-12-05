@@ -2,7 +2,13 @@ import type { Request, Response, NextFunction } from 'express';
 import { config } from '../../config.ts';
 import { ADDON_VERSION } from '../../version.ts';
 import { AppError, ErrorCodes } from '../../utils/AppError.ts';
-import { createLogger, setLogSink } from '../../utils/logger.ts';
+import {
+  createLogger,
+  logRepeatedFailure,
+  setLogSink,
+  setRuntimeDebugLogging,
+  type LogLevel,
+} from '../../utils/logger.ts';
 import { awaitRedisStartup } from '../../utils/redisConnection.ts';
 import { runShutdownStage } from '../../utils/shutdown.ts';
 import { getRequestLiveState } from '../../utils/requestContext.ts';
@@ -83,7 +89,7 @@ function connectLiveStore(): Promise<LiveStore> {
       const store = new RedisLiveStore(liveRedisUrl);
       void awaitRedisStartup(store.connect()).catch((error) =>
         log.warn('Observability Redis unavailable; admin sessions remain fail-closed', {
-          error: (error as Error).message,
+          error: error,
         })
       );
       return store;
@@ -111,6 +117,7 @@ export async function getLiveStore(): Promise<LiveStore> {
 }
 
 function shouldTrack(pathname: string): boolean {
+  if (pathname === '/api/client-logs') return false;
   if (IGNORED_EXACT.has(pathname)) return false;
   if (IGNORED_PREFIXES.some((p) => pathname.startsWith(p))) return false;
   return !IGNORED_EXTENSIONS.test(pathname);
@@ -124,8 +131,11 @@ export function observabilityMiddleware() {
     const state = getRequestLiveState();
     const startedAt = performance.now();
     const ts = Date.now();
+    let recorded = false;
 
-    res.on('finish', () => {
+    const record = (aborted: boolean) => {
+      if (recorded) return;
+      recorded = true;
       try {
         const routePath = req.route?.path;
         const expressRoute =
@@ -141,7 +151,7 @@ export function observabilityMiddleware() {
           method: req.method,
           route: info.route,
           path: info.path,
-          status: res.statusCode,
+          status: aborted ? 499 : res.statusCode,
           durationMs: Math.round(performance.now() - startedAt),
           resource: info.resource,
           source: info.source,
@@ -164,27 +174,59 @@ export function observabilityMiddleware() {
       } catch (err) {
         log.warn('Failed to record request', { error: err });
       }
+    };
+    res.once('finish', () => record(false));
+    res.once('close', () => {
+      if (!res.writableFinished) record(true);
     });
     next();
   };
 }
 
 function captureLog(
-  level: 'warn' | 'error',
+  level: LogLevel,
   context: string,
   message: string,
   data: Record<string, unknown> | null
 ): void {
-  if (context.startsWith('obs') || context === 'swallowed') return;
+  const state = getRequestLiveState();
+  const requestPath = state?.path?.split('?')[0] ?? '';
+  const trackedRequest = requestPath && shouldTrack(requestPath);
+  const requestId =
+    context === 'frontend' && typeof data?.relatedRequestId === 'string'
+      ? data.relatedRequestId
+      : context === 'http' && typeof data?.requestId === 'string'
+        ? data.requestId
+        : trackedRequest
+          ? (state?.requestId ?? '')
+          : '';
+  const route =
+    context === 'frontend' && typeof data?.path === 'string'
+      ? describePath(data.path).route
+      : context === 'http' && typeof data?.route === 'string'
+        ? data.route
+        : trackedRequest
+          ? describePath(requestPath).route
+          : '';
+  const dataJson = data ? JSON.stringify(data) : '';
+  collector.recordLog({
+    ts: Date.now(),
+    level,
+    context: context.slice(0, 64),
+    message: message.slice(0, 1000),
+    data: dataJson.length > 12_000 ? { truncated: true, preview: dataJson.slice(0, 12_000) } : data,
+    requestId,
+    instance: INSTANCE_ID,
+    route,
+  });
+  if (level !== 'warn' && level !== 'error') return;
   const { detail, stack } = extractDetail(data);
   const statusCode = extractHttpStatus(data);
   const classification = statusCode !== undefined ? `http:${statusCode}` : '';
   const fingerprint = computeFingerprint(level, context, message, detail, stack, classification);
-  const state = getRequestLiveState();
   if (state && level === 'error' && !state.obs.errorFingerprint) {
     state.obs.errorFingerprint = fingerprint;
   }
-  const pathname = state?.path.split('?')[0] ?? '';
   collector.recordError({
     ts: Date.now(),
     fingerprint,
@@ -192,9 +234,9 @@ function captureLog(
     context: context.slice(0, 64),
     message: (detail ? `${message}: ${detail}` : message).slice(0, 1000),
     stack,
-    requestId: state?.requestId ?? '',
+    requestId,
     instance: INSTANCE_ID,
-    route: pathname ? describePath(pathname).route : '',
+    route,
     classification: classifyError(message, data),
   });
 }
@@ -246,13 +288,30 @@ export async function initObservability(): Promise<void> {
   historyStore = history;
   collector.setHistory(history);
   const runMaintenance = () =>
-    history
-      .maintain()
-      .catch((err) => log.warn('Maintenance failed', { error: (err as Error).message }));
+    history.maintain().catch((err) => log.warn('Maintenance failed', { error: err }));
   void runMaintenance();
   const maintTimer = setInterval(runMaintenance, MAINTENANCE_INTERVAL_MS);
   maintTimer.unref();
   stoppers.push(() => clearInterval(maintTimer));
+
+  const refreshDebugLogging = async () => {
+    try {
+      const enabled = await live.hasFlag('logs:debug');
+      if (started) setRuntimeDebugLogging(enabled);
+    } catch (error) {
+      if (started) {
+        setRuntimeDebugLogging(false);
+        logRepeatedFailure('obs', 'Runtime log-level state unavailable', error);
+      }
+    }
+  };
+  void refreshDebugLogging();
+  const debugTimer = setInterval(() => void refreshDebugLogging(), 5_000);
+  debugTimer.unref();
+  stoppers.push(() => {
+    clearInterval(debugTimer);
+    setRuntimeDebugLogging(false);
+  });
 
   log.info('Observability started', {
     instance: INSTANCE_ID,
@@ -296,15 +355,21 @@ async function openHistory(): Promise<HistoryStore> {
   } catch (err) {
     log.warn('Observability history init failed; using in-memory history', {
       driver,
-      error: (err as Error).message,
+      error: err,
     });
-    await store?.close().catch(() => undefined);
+    await store
+      ?.close()
+      .catch((error) => log.warn('Failed to close unavailable history backend', { driver, error }));
   }
   return memoryHistory();
 }
 
 export async function stopObservability(): Promise<void> {
-  if (!started) return;
+  if (!started) {
+    setRuntimeDebugLogging(false);
+    setLogSink(null);
+    return;
+  }
   started = false;
   for (const stop of stoppers.splice(0)) stop();
   const flushed = await runShutdownStage('observability-flush', 1_000, () => collector.flush());
@@ -316,3 +381,5 @@ export async function stopObservability(): Promise<void> {
     throw new Error('Observability shutdown did not complete cleanly');
   }
 }
+
+if (config.observability?.enabled) setLogSink(captureLog);

@@ -21,7 +21,7 @@ try {
   const raw = fs.readFileSync(genresPath, 'utf8');
   staticGenreMap = JSON.parse(raw);
 } catch (err) {
-  log.warn('Could not load static TMDB genre mapping', { error: (err as Error).message });
+  log.warn('Could not load static TMDB genre mapping', { error: err });
 }
 
 export async function getGenres(
@@ -53,7 +53,7 @@ export async function getGenres(
   } catch (err) {
     log.warn('Failed to fetch dynamic TMDB genres, using static fallback', {
       type: mediaType,
-      error: (err as Error).message,
+      error: err,
     });
   }
 

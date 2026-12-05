@@ -375,7 +375,7 @@ export async function getTopRanking(type: ContentType): Promise<ImdbRankingResul
   } catch (err) {
     log.warn('getTopRanking failed, trying fallback cache', {
       type,
-      error: (err as Error).message,
+      error: err,
     });
 
     try {
@@ -418,7 +418,7 @@ export async function getPopular(type: ContentType): Promise<ImdbRankingResult> 
   } catch (err) {
     log.warn('getPopular failed, trying fallback cache', {
       type,
-      error: (err as Error).message,
+      error: err,
     });
 
     try {

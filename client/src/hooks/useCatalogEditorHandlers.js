@@ -2,6 +2,7 @@ import { useCallback, useRef } from 'react';
 import { DEFAULT_CATALOG } from './catalogEditor.constants';
 import { getSource } from '../sources/index';
 import { promotePresetToDiscover } from './useCatalogManager';
+import { logger } from '../utils/logger';
 
 function normalizeArtworkContentType(type) {
   return type === 'series' || type === 'anime' ? type : 'movie';
@@ -548,7 +549,7 @@ export function useCatalogEditorHandlers({
           return Array.from(byId.values());
         });
       } catch (e) {
-        console.warn('Network search failed:', e);
+        logger.warn('Network search failed', e);
       }
     },
     [searchTVNetworks, setSearchedNetworks]

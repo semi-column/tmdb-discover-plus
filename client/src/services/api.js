@@ -1,5 +1,6 @@
 import { jwtDecode } from 'jwt-decode';
 import { validateCatalogSelections } from '../utils/catalogValidation';
+import { logger } from '../utils/logger';
 
 const API_BASE = '/api';
 
@@ -37,7 +38,7 @@ class ApiService {
       const storage = rememberMe ? localStorage : sessionStorage;
       storage.setItem(TOKEN_KEY, token);
     } catch (e) {
-      console.warn('Failed to persist session token:', e);
+      logger.warn('Failed to persist session token', e);
     }
   }
 
@@ -47,7 +48,7 @@ class ApiService {
       localStorage.removeItem(TOKEN_KEY);
       sessionStorage.removeItem(TOKEN_KEY);
     } catch (e) {
-      console.warn('Failed to clear session:', e);
+      logger.warn('Failed to clear session', e);
     }
   }
 
@@ -63,7 +64,7 @@ class ApiService {
     try {
       localStorage.removeItem(LEGACY_KEY);
     } catch (e) {
-      console.warn('Failed to clear legacy API key:', e);
+      logger.warn('Failed to clear legacy API key', e);
     }
   }
 
@@ -86,6 +87,11 @@ class ApiService {
   async request(endpoint, options = {}, _retry = 0) {
     const url = `${API_BASE}${endpoint}`;
     const { headers: optionHeaders, ...restOptions } = options;
+    const diagnostic = {
+      component: 'ApiService',
+      method: restOptions.method || 'GET',
+      path: new URL(url, window.location.origin).pathname,
+    };
 
     let response;
     try {
@@ -99,13 +105,26 @@ class ApiService {
       });
     } catch (err) {
       if (_retry < 2 && err instanceof TypeError) {
+        logger.warn('API network request failed; retrying', err, {
+          ...diagnostic,
+          attempt: _retry + 1,
+        });
         await new Promise((r) => setTimeout(r, 1000 * Math.pow(2, _retry)));
         return this.request(endpoint, options, _retry + 1);
       }
+      if (!(err instanceof Error) || err.name !== 'AbortError')
+        logger.error('API network request failed after retries', err, diagnostic);
       throw err;
     }
 
     if (response.status >= 500 && _retry < 2) {
+      const error = new Error('API server unavailable; retrying');
+      error.status = response.status;
+      error.requestId = response.headers?.get('X-Request-Id');
+      logger.warn('API server request failed; retrying', error, {
+        ...diagnostic,
+        attempt: _retry + 1,
+      });
       await new Promise((r) => setTimeout(r, 1000 * Math.pow(2, _retry)));
       return this.request(endpoint, options, _retry + 1);
     }
@@ -127,7 +146,9 @@ class ApiService {
       );
       error.status = 401;
       error.code = errorData.code;
+      error.requestId = errorData.requestId || response.headers?.get('X-Request-Id');
       error.recoveryConfigs = errorData.recoveryConfigs;
+      logger.warn('API authentication rejected', error, diagnostic);
       throw error;
     }
 
@@ -136,10 +157,18 @@ class ApiService {
       const err = new Error(errorData.error || 'Request failed');
       err.status = response.status;
       err.code = errorData.code;
+      err.requestId = errorData.requestId || response.headers?.get('X-Request-Id');
+      logger[response.status >= 500 ? 'error' : 'warn']('API request failed', err, diagnostic);
       throw err;
     }
 
-    return response.json();
+    try {
+      return await response.json();
+    } catch (error) {
+      error.requestId = response.headers?.get('X-Request-Id');
+      logger.error('API response could not be decoded', error, diagnostic);
+      throw error;
+    }
   }
 
   async login(apiKey, userId = null, rememberMe = true) {
@@ -171,7 +200,7 @@ class ApiService {
       if (e.code === 'INVALID_API_KEY') {
         return { valid: false, recoveryConfigs: e.recoveryConfigs || [] };
       }
-      console.warn('Session verification failed:', e);
+      logger.warn('Session verification failed', e);
       return e.status === 401 ? { valid: false } : { valid: false, unavailable: true };
     }
   }

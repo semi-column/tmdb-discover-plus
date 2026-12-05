@@ -40,11 +40,15 @@ export class PostgresAdapter implements IStorageAdapter {
 
   constructor(uri: string) {
     this.pool = new Pool({ connectionString: uri });
+    this.pool.on('error', (error: Error) =>
+      log.error('Postgres idle connection failed', { error })
+    );
   }
 
   async connect(): Promise<void> {
+    let client: pg.PoolClient | undefined;
     try {
-      const client = await this.pool.connect();
+      client = await this.pool.connect();
       await client.query(`
         CREATE TABLE IF NOT EXISTS user_configs (
           user_id VARCHAR(255) PRIMARY KEY,
@@ -117,11 +121,12 @@ export class PostgresAdapter implements IStorageAdapter {
         );
       `);
 
-      client.release();
       log.info('Connected to Postgres and verified schema');
     } catch (error) {
-      log.error('Postgres connection error', { error: (error as Error).message });
+      log.error('Postgres connection error', { error: error });
       throw error;
+    } finally {
+      client?.release();
     }
   }
 

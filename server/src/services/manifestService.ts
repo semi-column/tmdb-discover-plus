@@ -446,7 +446,7 @@ export async function enrichManifestWithGenres(
           }
         } catch (err) {
           throwIfRequestAborted();
-          log.debug('Live genre lookup failed; using static mapping', {
+          log.warn('Live genre lookup failed; using static mapping', {
             type: helperType,
             error: err,
           });
@@ -545,7 +545,7 @@ export async function enrichManifestWithGenres(
         }
       } catch (err) {
         log.warn('Error injecting genre options into manifest catalog', {
-          error: (err as Error).message,
+          error: err,
         });
       }
     })
@@ -630,7 +630,7 @@ export async function enrichManifestWithExtras(
           isRequired: isDiscoverOnly,
         });
       } catch (err) {
-        log.warn('Error building certification extras', { error: (err as Error).message });
+        log.warn('Error building certification extras', { error: err });
       }
     }
   }

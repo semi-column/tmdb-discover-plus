@@ -3,6 +3,7 @@ import type { IImdbRatingsAdapter } from '../../src/types/index.ts';
 
 const fetchMock = vi.fn();
 vi.mock('../../src/utils/logger.ts', () => ({
+  logRepeatedFailure: vi.fn(),
   createLogger: () => ({
     info: vi.fn(),
     warn: vi.fn(),
@@ -78,6 +79,7 @@ describe('imdbRatings', () => {
   let adapter: IImdbRatingsAdapter;
 
   beforeEach(async () => {
+    fetchMock.mockReset();
     vi.stubGlobal('fetch', fetchMock);
     await destroyRatings();
     adapter = createMockAdapter();
@@ -197,6 +199,18 @@ describe('imdbRatings', () => {
       await initializeRatings(adapter);
       await forceUpdate();
       expect(adapter.delMeta).toHaveBeenCalledWith('etag');
+    });
+
+    it('reports a degraded refresh honestly while keeping existing ratings usable', async () => {
+      await adapter.set('tt1234567', '8.5|150000');
+      fetchMock.mockRejectedValue(new Error('network unavailable'));
+      await initializeRatings(adapter);
+      await expect(forceUpdate()).resolves.toMatchObject({
+        success: false,
+        message: 'Refresh failed; retained existing ratings',
+        count: 1,
+      });
+      expect(await getImdbRating('tt1234567')).toEqual({ rating: 8.5, votes: 150000 });
     });
   });
 

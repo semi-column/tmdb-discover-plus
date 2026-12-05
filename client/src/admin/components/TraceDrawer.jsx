@@ -3,7 +3,14 @@ import { X, ArrowUpRight } from 'lucide-react';
 import { adminApi } from '../api.js';
 import { useAsync } from '../hooks.js';
 import { Badge, ErrorNote, Loading, Panel } from '../components/ui.jsx';
-import { fmtMs, fmtTime, statusTone, requestOutcome, upstreamOutcome } from '../format.js';
+import {
+  fmtMs,
+  fmtTime,
+  logLevelTone,
+  statusTone,
+  requestOutcome,
+  upstreamOutcome,
+} from '../format.js';
 
 function Field({ label, children }) {
   return (
@@ -73,7 +80,9 @@ export function TraceDrawer({ requestId, onClose, onOpenError, onInvestigate }) 
                   }{' '}
                   failed dependency attempts
                 </span>
-                <span>{data.errors.length} log events</span>
+                <span>
+                  {data.errors.length} errors/warnings · {data.logs?.length ?? 0} log entries
+                </span>
               </div>
             </div>
             {onInvestigate && (
@@ -224,6 +233,27 @@ export function TraceDrawer({ requestId, onClose, onOpenError, onInvestigate }) 
                       >
                         {e.message}
                       </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Panel>
+
+            <Panel title={`Request logs (${data.logs?.length ?? 0})`}>
+              {!data.logs?.length ? (
+                <div className="adm-empty">No captured application logs for this request.</div>
+              ) : (
+                <ul className="adm-list">
+                  {data.logs.map((entry, i) => (
+                    <li key={`${entry.ts}-${i}`}>
+                      <Badge tone={logLevelTone(entry.level)}>{entry.level}</Badge>{' '}
+                      <span className="adm-muted">{entry.context}</span> {entry.message}
+                      {entry.data && (
+                        <details>
+                          <summary>Details</summary>
+                          <pre className="adm-pre">{JSON.stringify(entry.data, null, 2)}</pre>
+                        </details>
+                      )}
                     </li>
                   ))}
                 </ul>

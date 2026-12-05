@@ -90,7 +90,7 @@ export async function getLogos(
     const cached = await cache.get(cacheKey);
     if (cached) return cached as TmdbImage[];
   } catch (e) {
-    log.debug('Cache get failed', { key: cacheKey, error: (e as Error).message });
+    log.warn('Cache get failed', { key: cacheKey, error: e });
   }
 
   try {
@@ -101,7 +101,7 @@ export async function getLogos(
     try {
       await cache.set(cacheKey, logos, CACHE_TTLS.LOGO);
     } catch (e) {
-      log.debug('Cache set failed', { key: cacheKey, error: (e as Error).message });
+      log.warn('Cache set failed', { key: cacheKey, error: e });
     }
     return logos;
   } catch (e) {
@@ -126,7 +126,7 @@ export async function getSeasonDetails(
       const cached = await cache.get(cacheKey);
       if (cached) return cached;
     } catch (e) {
-      log.debug('Cache get failed', { key: cacheKey, error: (e as Error).message });
+      log.warn('Cache get failed', { key: cacheKey, error: e });
     }
   }
 
@@ -157,7 +157,7 @@ export async function getSeasonDetails(
             : CACHE_TTLS.DETAIL
       );
     } catch (e) {
-      log.debug('Cache set failed', { key: cacheKey, error: (e as Error).message });
+      log.warn('Cache set failed', { key: cacheKey, error: e });
     }
     return data;
   } catch (error) {
@@ -728,7 +728,7 @@ async function buildCanonicalSeriesEpisodes(
           } catch (error) {
             if (isRequestAborted()) return;
             incomplete = true;
-            log.debug('IMDb season episode fetch failed', {
+            log.warn('IMDb season episode fetch failed', {
               imdbId,
               season: season.season_number,
               error,

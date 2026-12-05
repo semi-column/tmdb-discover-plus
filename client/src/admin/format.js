@@ -56,6 +56,9 @@ export const statusTone = (status) => {
   return 'good';
 };
 
+export const logLevelTone = (level) =>
+  level === 'error' ? 'bad' : level === 'warn' ? 'warn' : 'muted';
+
 export const delta = (current, previous) => {
   if (!previous) return null;
   return (current - previous) / previous;

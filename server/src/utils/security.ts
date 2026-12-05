@@ -127,7 +127,7 @@ export async function verifyToken(token: string): Promise<jwt.JwtPayload | null>
   try {
     decoded = jwt.verify(token, getJwtSecret());
   } catch (error) {
-    log.debug('Token verification failed', { error: (error as Error).message });
+    log.debug('Token verification failed', { error: error });
     return null;
   }
   if (typeof decoded !== 'object' || decoded === null) return null;
@@ -151,7 +151,7 @@ export async function verifyToken(token: string): Promise<jwt.JwtPayload | null>
       }
     } catch (err) {
       log.warn('External revocation check failed, rejecting token', {
-        error: (err as Error).message,
+        error: err,
       });
       throw new AppError(503, ErrorCodes.AUTH_UNAVAILABLE, 'Session verification unavailable');
     }
@@ -184,7 +184,7 @@ export async function revokeToken(token: string): Promise<boolean> {
     } catch (err) {
       log.warn('Failed to persist revocation externally', {
         jti: decoded.jti,
-        error: (err as Error).message,
+        error: err,
       });
       throw new AppError(503, ErrorCodes.AUTH_UNAVAILABLE, 'Session revocation unavailable');
     }

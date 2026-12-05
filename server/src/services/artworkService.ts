@@ -1,4 +1,4 @@
-import { createLogger } from '../utils/logger.ts';
+import { createLogger, logRepeatedFailure } from '../utils/logger.ts';
 import { config as appConfig } from '../config.ts';
 import { CONCURRENCY, TIMEOUTS, metahubUrl } from '../constants.ts';
 import { LOCAL_CACHE_TTLS } from '../cacheTtls.ts';
@@ -6,6 +6,7 @@ import {
   awaitWithRequestAbort,
   getRequestSignal,
   throwIfRequestAborted,
+  measureRequestStage,
 } from '../utils/requestContext.ts';
 import { createRejectedCredentials } from '../utils/rejectedCredentials.ts';
 import {
@@ -127,14 +128,29 @@ function artworkBreaker(url: string): CircuitBreaker {
 /** fetch() guarded by the host breaker; resolves null while the host's circuit is open. */
 async function artworkFetch(url: string, init: RequestInit): Promise<Response | null> {
   const breaker = artworkBreaker(url);
-  if (breaker.isOpen()) return null;
+  const host = new URL(url).hostname;
+  if (breaker.isOpen()) {
+    logRepeatedFailure(`artwork:${host}`, 'Artwork provider circuit open; using fallback', null);
+    return null;
+  }
   try {
     const response = await fetch(url, init);
     if (response.status >= 500) breaker.recordFailure();
     else breaker.recordSuccess();
+    const expectedHeadFallback = init.method === 'HEAD' && [401, 501].includes(response.status);
+    if (
+      !expectedHeadFallback &&
+      (response.status >= 500 || [401, 403, 429].includes(response.status))
+    )
+      logRepeatedFailure(
+        `artwork:${host}`,
+        `Artwork provider HTTP ${response.status}; using fallback`,
+        Object.assign(new Error(`HTTP ${response.status}`), { statusCode: response.status })
+      );
     return response;
   } catch (error) {
     if (shouldRecordCircuitFailure(error)) breaker.recordFailure();
+    logRepeatedFailure(`artwork:${host}`, 'Artwork provider request failed; using fallback', error);
     throw error;
   }
 }
@@ -295,8 +311,11 @@ export async function checkArtworkExists(url: string): Promise<boolean> {
     artworkCheckCache.set(url, { exists: true, ts: Date.now() });
     evictStaleEntries();
     return true;
-  } catch {
+  } catch (error) {
     throwIfRequestAborted();
+    logRepeatedFailure('artworkService', 'Artwork existence check failed; using fallback', error, {
+      host: new URL(url).hostname,
+    });
     return false;
   }
 }
@@ -520,7 +539,7 @@ async function getTvdbToken(apiKey: string): Promise<string | null> {
 
 async function fetchTvdbToken(apiKey: string): Promise<string | null> {
   try {
-    const response = await fetch(`${TVDB_API_BASE_URL}/login`, {
+    const response = await artworkFetch(`${TVDB_API_BASE_URL}/login`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ apikey: apiKey }),
@@ -528,6 +547,7 @@ async function fetchTvdbToken(apiKey: string): Promise<string | null> {
     });
     throwIfRequestAborted();
 
+    if (!response) return null;
     if (!response.ok) {
       await response.body?.cancel();
       throwIfRequestAborted();
@@ -537,13 +557,21 @@ async function fetchTvdbToken(apiKey: string): Promise<string | null> {
 
     const payload = (await response.json()) as { data?: { token?: string } };
     const token = payload?.data?.token;
-    if (!token) return null;
+    if (!token) {
+      logRepeatedFailure(
+        'artwork:tvdb',
+        'TVDB login response missing token; using fallback',
+        new Error('Invalid login response')
+      );
+      return null;
+    }
 
     throwIfRequestAborted();
     tvdbTokenCache.set(apiKey, { token, ts: Date.now() });
     return token;
-  } catch {
+  } catch (error) {
     throwIfRequestAborted();
+    logRepeatedFailure('artwork:tvdb', 'TVDB login failed; using fallback', error);
     return null;
   }
 }
@@ -634,8 +662,11 @@ async function fetchTvdbJson<T>(
       });
       if (!response?.ok) return null;
       return (await response.json()) as T;
-    } catch {
+    } catch (error) {
       throwIfRequestAborted();
+      logRepeatedFailure('artwork:tvdb', 'TVDB artwork response failed; using fallback', error, {
+        path,
+      });
       return null;
     }
   })();
@@ -760,8 +791,14 @@ async function fetchFanartPayload(
       if (!response?.ok) return null;
 
       return (await response.json()) as FanartApiPayload;
-    } catch {
+    } catch (error) {
       throwIfRequestAborted();
+      logRepeatedFailure(
+        'artwork:fanart',
+        'Fanart artwork response failed; using fallback',
+        error,
+        { path }
+      );
       return null;
     }
   })();
@@ -1142,6 +1179,17 @@ export interface ApplyArtworkOverridesOptions {
 }
 
 export async function applyArtworkOverrides(
+  context: ArtworkContext,
+  nativeUrls: NativeArtworkUrls,
+  artworkOptions: ArtworkOptions | null | undefined,
+  options?: ApplyArtworkOverridesOptions
+): Promise<ResolvedArtwork> {
+  return measureRequestStage('artwork_resolve', () =>
+    resolveArtworkOverrides(context, nativeUrls, artworkOptions, options)
+  );
+}
+
+async function resolveArtworkOverrides(
   context: ArtworkContext,
   nativeUrls: NativeArtworkUrls,
   artworkOptions: ArtworkOptions | null | undefined,

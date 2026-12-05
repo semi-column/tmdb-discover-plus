@@ -134,7 +134,7 @@ router.post('/login', strictRateLimit, async (req, res) => {
       configs: [],
     });
   } catch (error) {
-    log.error('Login error', { error: (error as Error).message });
+    log.error('Login error', { error: error });
     return sendError(res, 500, ErrorCodes.INTERNAL_ERROR, 'Authentication failed');
   }
 });
@@ -195,7 +195,7 @@ router.get('/verify', strictRateLimit, async (req, res) => {
       configName: config.configName || '',
     });
   } catch (error) {
-    log.error('Verify error', { error: (error as Error).message });
+    log.error('Verify error', { error: error });
     return sendError(res, 401, ErrorCodes.UNAUTHORIZED, 'Verification failed');
   }
 });

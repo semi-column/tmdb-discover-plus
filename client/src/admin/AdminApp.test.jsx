@@ -19,6 +19,9 @@ vi.mock('./api.js', () => ({
     upstreams: vi.fn(),
     usage: vi.fn(),
     errors: vi.fn(),
+    logs: vi.fn(),
+    logging: vi.fn(),
+    setDebugLogging: vi.fn(),
     errorGroup: vi.fn(),
     trace: vi.fn(),
   },
@@ -145,11 +148,39 @@ beforeEach(() => {
   });
   adminApi.usage.mockResolvedValue({ traffic: null, business: null });
   adminApi.errors.mockResolvedValue({ groups: [] });
+  adminApi.logs.mockResolvedValue({ rows: [] });
+  adminApi.logging.mockResolvedValue({ debugEnabled: false });
+  adminApi.setDebugLogging.mockResolvedValue({ debugEnabled: true });
   adminApi.errorGroup.mockResolvedValue({
     group: { ...log, status: 'open', count: 10 },
     routes: [{ route: requestRow.route, count: 10 }],
     events: [log],
   });
+});
+
+it('searches stored application logs and opens their linked request trace', async () => {
+  window.location.hash = '/logs?range=24h';
+  adminApi.logs.mockResolvedValue({
+    rows: [
+      {
+        ts: requestRow.ts,
+        level: 'info',
+        context: 'catalog',
+        message: 'cache miss',
+        data: { cache: 'memory' },
+        request_id: 'request-1',
+        instance: 'i1',
+        route: '/catalog',
+      },
+    ],
+  });
+  render(<AdminApp />);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'cache miss' }));
+  expect(await screen.findByRole('dialog')).toBeInTheDocument();
+  await waitFor(() =>
+    expect(adminApi.logs).toHaveBeenCalledWith(expect.objectContaining({ range: '24h' }))
+  );
 });
 
 it('drills from the error rate to failed requests, a linkable trace, and the dependency endpoint', async () => {

@@ -24,6 +24,8 @@ export interface RequestObsState {
   upstreamCalls: number;
   upstreamMs: number;
   errorFingerprint: string;
+  warningCount?: number;
+  errorCount?: number;
 }
 
 export type RequestStage =
@@ -35,7 +37,10 @@ export type RequestStage =
   | 'imdb_enrichment'
   | 'tmdb_throttle'
   | 'imdb_throttle'
-  | 'anilist_throttle';
+  | 'anilist_throttle'
+  | 'storage_read'
+  | 'storage_write'
+  | 'artwork_resolve';
 export type RequestTimings = Partial<Record<RequestStage, { calls: number; durationMs: number }>>;
 
 interface RequestStore {
@@ -66,6 +71,13 @@ const buildEmptyCacheStats = (): RequestCacheStats => ({
 
 export function getRequestId(): string | undefined {
   return asyncLocalStorage.getStore()?.requestId;
+}
+
+export function trackRequestLog(level: string): void {
+  const state = asyncLocalStorage.getStore()?.obs;
+  if (!state) return;
+  if (level === 'warn') state.warningCount = (state.warningCount ?? 0) + 1;
+  if (level === 'error') state.errorCount = (state.errorCount ?? 0) + 1;
 }
 
 export function abortRequestContext(reason?: unknown): void {

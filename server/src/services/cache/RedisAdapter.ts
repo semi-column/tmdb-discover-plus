@@ -1,5 +1,5 @@
 import { createClient, type RedisClientType } from 'redis';
-import { createLogger } from '../../utils/logger.ts';
+import { createLogger, logRepeatedFailure } from '../../utils/logger.ts';
 import { awaitRedisCommand, redisRecoveryOptions } from '../../utils/redisConnection.ts';
 import { TIMEOUTS } from '../../constants.ts';
 import type { ICacheAdapter } from '../../types/index.ts';
@@ -17,44 +17,32 @@ export class RedisAdapter implements ICacheAdapter {
       ...redisRecoveryOptions(),
     });
     this.client.on('error', (err: Error) =>
-      log.error('Redis Client Error', { error: err.message })
+      logRepeatedFailure(
+        'RedisAdapter',
+        'Redis cache connection failed; cache reads may degrade to misses',
+        err
+      )
     );
+    this.client.on('ready', () => log.info('Redis cache connection ready'));
   }
 
   // node-redis retries until connected; this only rejects if the client is destroyed.
   async connect(): Promise<void> {
     await this.client.connect();
-    log.info('Connected to Redis');
   }
 
   async get(key: string): Promise<unknown | null> {
-    try {
-      const val = await awaitRedisCommand(this.client.get(key));
-      if (val) {
-        return JSON.parse(val);
-      }
-      return null;
-    } catch (err) {
-      log.warn('Redis get error', { key, error: (err as Error).message });
-      return null;
-    }
+    const val = await awaitRedisCommand(this.client.get(key));
+    return val ? JSON.parse(val) : null;
   }
 
   async set(key: string, value: unknown, ttlSeconds: number): Promise<void> {
-    try {
-      const stringified = JSON.stringify(value);
-      await awaitRedisCommand(this.client.set(key, stringified, { EX: ttlSeconds }));
-    } catch (err) {
-      log.warn('Redis set error', { key, error: (err as Error).message });
-    }
+    const stringified = JSON.stringify(value);
+    await awaitRedisCommand(this.client.set(key, stringified, { EX: ttlSeconds }));
   }
 
   async del(key: string): Promise<void> {
-    try {
-      await awaitRedisCommand(this.client.del(key));
-    } catch (err) {
-      log.warn('Redis del error', { key, error: (err as Error).message });
-    }
+    await awaitRedisCommand(this.client.del(key));
   }
 
   getStats(): Record<string, unknown> {

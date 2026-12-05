@@ -178,7 +178,7 @@ vi.mock('pg', () => {
   const mockConnect = vi.fn(() => ({ query: mockQuery, release: mockRelease }));
   const mockEnd = vi.fn();
   function Pool() {
-    return { connect: mockConnect, query: mockQuery, end: mockEnd };
+    return { connect: mockConnect, query: mockQuery, end: mockEnd, on: vi.fn() };
   }
   Pool.prototype = {};
   return { default: { Pool }, Pool };
@@ -197,6 +197,14 @@ describe('PostgresAdapter', () => {
     vi.clearAllMocks();
     adapter = new PostgresAdapter('postgresql://localhost/test');
     mockPool = (adapter as unknown as { pool: Record<string, ReturnType<typeof vi.fn>> }).pool;
+  });
+
+  it('releases the checked-out connection when schema initialization fails', async () => {
+    const client = await mockPool.connect();
+    const failure = new Error('schema initialization failed');
+    mockPool.query.mockRejectedValueOnce(failure);
+    await expect(adapter.connect()).rejects.toBe(failure);
+    expect(client.release).toHaveBeenCalledOnce();
   });
 
   describe('getUserConfig', () => {

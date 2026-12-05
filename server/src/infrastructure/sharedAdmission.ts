@@ -60,7 +60,7 @@ export class AdmissionRedis {
     this.failedAt = Date.now();
     const cause = this.failure.cause instanceof Error ? this.failure.cause : this.failure;
     log.error('Shared admission Redis failed; retrying with a new connection', {
-      error: cause.message,
+      error: cause,
       retryInMs: ADMISSION_RECOVERY_MS,
     });
     this.shutdown.abort(this.failure);

@@ -1,5 +1,6 @@
 import { Component } from 'react';
 import { RefreshCw } from 'lucide-react';
+import { logger } from '../../utils/logger';
 
 export class ErrorBoundary extends Component {
   constructor(props) {
@@ -12,7 +13,7 @@ export class ErrorBoundary extends Component {
   }
 
   componentDidCatch(error, info) {
-    console.error('ErrorBoundary caught error', error, info);
+    logger.error('React render failed', error, { component: info.componentStack });
   }
 
   handleReset = () => {

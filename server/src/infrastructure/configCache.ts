@@ -1,4 +1,4 @@
-import { createLogger } from '../utils/logger.ts';
+import { createLogger, logRepeatedFailure } from '../utils/logger.ts';
 import { LOCAL_CACHE_TTLS } from '../cacheTtls.ts';
 
 const log = createLogger('ConfigCache');
@@ -77,6 +77,10 @@ export class ConfigCache {
         this._put(key, value);
         return value;
       })
+      .catch((error) => {
+        logRepeatedFailure('ConfigCache', 'Config loader failed', error, { key });
+        throw error;
+      })
       .finally(() => {
         if (this.pendingLoads.get(key) === loadPromise) this.pendingLoads.delete(key);
       });
@@ -99,7 +103,7 @@ export class ConfigCache {
   invalidate(key: string): void {
     this.cache.delete(key);
     this.pendingLoads.delete(key);
-    log.debug('Config cache invalidated', { key });
+    log.info('Config cache invalidated', { key });
   }
 
   /**
@@ -108,7 +112,7 @@ export class ConfigCache {
   clear(): void {
     this.cache.clear();
     this.pendingLoads.clear();
-    log.debug('Config cache cleared');
+    log.info('Config cache cleared', { maxSize: this.maxSize });
   }
 
   /**

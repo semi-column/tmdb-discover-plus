@@ -191,7 +191,7 @@ export async function searchCities(query: string, limit: number = 10): Promise<G
     await cache.set(cacheKey, cities, CACHE_TTLS.DETAIL);
     return cities;
   } catch (err) {
-    log.warn('Failed to search cities', { query, error: (err as Error).message });
+    log.warn('Failed to search cities', { query, error: err });
     return [];
   }
 }

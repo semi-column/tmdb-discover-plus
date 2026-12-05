@@ -29,7 +29,7 @@ export async function resolveRedisOrMemory<T>(options: {
       return { adapter, driver: 'redis', degraded: false };
     } catch (err) {
       log.warn('Redis init failed, falling back to Memory Adapter', {
-        error: (err as Error).message,
+        error: err,
       });
       return { adapter: createMemory(), driver: 'memory', degraded: true };
     }

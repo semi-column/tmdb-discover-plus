@@ -1,5 +1,6 @@
 import { Component } from 'react';
 import { RefreshCw } from 'lucide-react';
+import { logger } from '../../utils/logger';
 
 export class PanelErrorBoundary extends Component {
   constructor(props) {
@@ -9,6 +10,10 @@ export class PanelErrorBoundary extends Component {
 
   static getDerivedStateFromError() {
     return { hasError: true };
+  }
+
+  componentDidCatch(error, info) {
+    logger.error('Panel render failed', error, { component: info.componentStack });
   }
 
   handleReset = () => {

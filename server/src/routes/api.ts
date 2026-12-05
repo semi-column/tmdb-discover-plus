@@ -107,7 +107,7 @@ function getBuildMetadata(): Record<string, unknown> {
       return _buildMetadata!;
     }
   } catch (error) {
-    log.debug('Could not load build metadata', { error: (error as Error).message });
+    log.warn('Could not load build metadata', { error: error });
   }
 
   _buildMetadata = defaultMetadata;
@@ -118,7 +118,9 @@ function getBuildMetadata(): Record<string, unknown> {
 router.get('/status', async (req, res) => {
   try {
     const metadata = getBuildMetadata();
-    const stats = await getPublicStats().catch(() => ({ totalUsers: 0, totalCatalogs: 0 }));
+    const stats = await getPublicStats().catch((error) =>
+      logSwallowedError('api:status-stats', error, { totalUsers: 0, totalCatalogs: 0 })
+    );
 
     // Determine database and cache type from environment
     const databaseType = config.database.postgresUri
@@ -142,7 +144,7 @@ router.get('/status', async (req, res) => {
       security: getSecurityMetrics(),
     });
   } catch (error) {
-    log.error('GET /status error', { error: (error as Error).message });
+    log.error('GET /status error', { error: error });
     sendError(res, 500, ErrorCodes.INTERNAL_ERROR, safeErrorMessage(error as Error));
   }
 });
@@ -162,7 +164,7 @@ async function resolveApiKey(req: Request, res: Response, next: NextFunction) {
     setPreviewLookupConfig(req, configs[0] || null);
     next();
   } catch (error) {
-    log.error('resolveApiKey error', { error: (error as Error).message });
+    log.error('resolveApiKey error', { error: error });
     return sendError(res, 500, ErrorCodes.INTERNAL_ERROR, 'Failed to resolve API key');
   }
 }
@@ -267,7 +269,7 @@ router.post('/validate-tvdb-key', requireAuth, strictRateLimit, async (req, res)
       invalidKey: result.invalidKey,
     });
   } catch (error) {
-    log.error('TVDB key validation error', { error: (error as Error).message });
+    log.error('TVDB key validation error', { error: error });
     sendError(res, 500, ErrorCodes.INTERNAL_ERROR, safeErrorMessage(error as Error));
   }
 });
@@ -308,7 +310,7 @@ router.post('/source-key', requireAuth, resolveApiKey, strictRateLimit, async (r
     log.info('Source key saved', { userId: userConfig.userId, source });
     res.json({ success: true });
   } catch (error) {
-    log.error('POST /source-key error', { error: (error as Error).message });
+    log.error('POST /source-key error', { error: error });
     sendError(res, 500, ErrorCodes.INTERNAL_ERROR, safeErrorMessage(error as Error));
   }
 });
@@ -327,7 +329,7 @@ router.get('/source-keys', requireAuth, resolveApiKey, async (req, res) => {
       simkl: !!userConfig.simklApiKeyEncrypted || !!config.simklApi.clientId,
     });
   } catch (error) {
-    log.error('GET /source-keys error', { error: (error as Error).message });
+    log.error('GET /source-keys error', { error: error });
     sendError(res, 500, ErrorCodes.INTERNAL_ERROR, safeErrorMessage(error as Error));
   }
 });
@@ -347,7 +349,7 @@ router.get('/configs', requireAuth, resolveApiKey, async (req, res) => {
     }));
     res.json(safeConfigs);
   } catch (error) {
-    log.error('GET /configs error', { error: (error as Error).message });
+    log.error('GET /configs error', { error: error });
     sendError(res, 500, ErrorCodes.INTERNAL_ERROR, safeErrorMessage(error as Error));
   }
 });
@@ -355,7 +357,9 @@ router.get('/configs', requireAuth, resolveApiKey, async (req, res) => {
 router.get('/reference-data', requireAuth, resolveApiKey, async (req, res) => {
   try {
     const apiKey = getApiKey(req);
-    const configs = await getConfigsByApiKey(apiKey).catch(() => []);
+    const configs = await getConfigsByApiKey(apiKey).catch((error) =>
+      logSwallowedError('api:reference-data-configs', error, [])
+    );
 
     const [
       movieGenres,
@@ -368,14 +372,30 @@ router.get('/reference-data', requireAuth, resolveApiKey, async (req, res) => {
       watchRegions,
       tvNetworks,
     ] = await Promise.all([
-      tmdb.getGenres(apiKey, 'movie').catch(() => []),
-      tmdb.getGenres(apiKey, 'series').catch(() => []),
-      tmdb.getLanguages(apiKey).catch(() => []),
-      tmdb.getOriginalLanguages(apiKey).catch(() => []),
-      tmdb.getCountries(apiKey).catch(() => []),
-      tmdb.getCertifications(apiKey, 'movie').catch(() => ({})),
-      tmdb.getCertifications(apiKey, 'series').catch(() => ({})),
-      tmdb.getWatchRegions(apiKey).catch(() => []),
+      tmdb
+        .getGenres(apiKey, 'movie')
+        .catch((error) => logSwallowedError('api:reference-data-movie-genres', error, [])),
+      tmdb
+        .getGenres(apiKey, 'series')
+        .catch((error) => logSwallowedError('api:reference-data-series-genres', error, [])),
+      tmdb
+        .getLanguages(apiKey)
+        .catch((error) => logSwallowedError('api:reference-data-languages', error, [])),
+      tmdb
+        .getOriginalLanguages(apiKey)
+        .catch((error) => logSwallowedError('api:reference-data-original-languages', error, [])),
+      tmdb
+        .getCountries(apiKey)
+        .catch((error) => logSwallowedError('api:reference-data-countries', error, [])),
+      tmdb
+        .getCertifications(apiKey, 'movie')
+        .catch((error) => logSwallowedError('api:reference-data-movie-certifications', error, {})),
+      tmdb
+        .getCertifications(apiKey, 'series')
+        .catch((error) => logSwallowedError('api:reference-data-series-certifications', error, {})),
+      tmdb
+        .getWatchRegions(apiKey)
+        .catch((error) => logSwallowedError('api:reference-data-watch-regions', error, [])),
       tmdb.getNetworks('').catch((err) => {
         logSwallowedError('api:reference-data-networks', err);
         return [];
@@ -394,7 +414,9 @@ router.get('/reference-data', requireAuth, resolveApiKey, async (req, res) => {
 
       imdbData = {
         enabled: true,
-        genres: await imdb.getGenres().catch(() => []),
+        genres: await imdb
+          .getGenres()
+          .catch((error) => logSwallowedError('api:reference-data-imdb-genres', error, [])),
         keywords: imdb.getKeywords(),
         awards: [...imdb.IMDB_AWARDS],
         sortOptions: imdb.getSortOptions(),
@@ -435,7 +457,9 @@ router.get('/reference-data', requireAuth, resolveApiKey, async (req, res) => {
       anilist: {
         enabled: true,
         genres: anilist.getGenres(),
-        tags: await anilist.getTagsFromApi().catch(() => []),
+        tags: await anilist
+          .getTagsFromApi()
+          .catch((error) => logSwallowedError('api:reference-data-anilist-tags', error, [])),
         sortOptions: anilist.getSortOptions(),
         formatOptions: anilist.getFormatOptions(),
         statusOptions: anilist.getStatusOptions(),
@@ -467,7 +491,7 @@ router.get('/reference-data', requireAuth, resolveApiKey, async (req, res) => {
     res.set('Cache-Control', 'private, no-cache, no-store, must-revalidate');
     res.json(data);
   } catch (error) {
-    log.error('GET /reference-data error', { error: (error as Error).message });
+    log.error('GET /reference-data error', { error: error });
     sendError(res, 500, ErrorCodes.INTERNAL_ERROR, safeErrorMessage(error as Error));
   }
 });
@@ -1407,7 +1431,7 @@ router.post('/imdb/preview', requireAuth, async (req, res) => {
       previewEmpty: previewMetas.length === 0,
     });
   } catch (error) {
-    log.error('POST /imdb/preview error', { error: (error as Error).message });
+    log.error('POST /imdb/preview error', { error: error });
     sendError(res, 500, ErrorCodes.INTERNAL_ERROR, safeErrorMessage(error as Error));
   }
 });
@@ -1437,7 +1461,7 @@ router.get('/imdb/search', requireAuth, async (req, res) => {
 
     res.json({ metas });
   } catch (error) {
-    log.error('GET /imdb/search error', { error: (error as Error).message });
+    log.error('GET /imdb/search error', { error: error });
     sendError(res, 500, ErrorCodes.INTERNAL_ERROR, safeErrorMessage(error as Error));
   }
 });
@@ -1462,7 +1486,7 @@ router.get('/imdb/list/:id/validate', requireAuth, async (req, res) => {
       listId: id,
     });
   } catch (error) {
-    log.error('GET /imdb/list/:id/validate error', { error: (error as Error).message });
+    log.error('GET /imdb/list/:id/validate error', { error: error });
     res.json({ valid: false, listId: req.params.id as string, error: (error as Error).message });
   }
 });
@@ -1494,7 +1518,7 @@ router.get('/imdb/search/people', requireAuth, async (req, res) => {
 
     res.json({ results: people });
   } catch (error) {
-    log.error('GET /imdb/search/people error', { error: (error as Error).message });
+    log.error('GET /imdb/search/people error', { error: error });
     sendError(res, 500, ErrorCodes.INTERNAL_ERROR, safeErrorMessage(error as Error));
   }
 });
@@ -1526,7 +1550,7 @@ router.get('/imdb/search/companies', requireAuth, async (req, res) => {
 
     res.json({ results: companies });
   } catch (error) {
-    log.error('GET /imdb/search/companies error', { error: (error as Error).message });
+    log.error('GET /imdb/search/companies error', { error: error });
     sendError(res, 500, ErrorCodes.INTERNAL_ERROR, safeErrorMessage(error as Error));
   }
 });
@@ -1545,7 +1569,7 @@ router.get('/imdb/search/suggestions', requireAuth, async (req, res) => {
     const result = await imdb.getSuggestions(query);
     res.json(result);
   } catch (error) {
-    log.error('GET /imdb/search/suggestions error', { error: (error as Error).message });
+    log.error('GET /imdb/search/suggestions error', { error: error });
     sendError(res, 500, ErrorCodes.INTERNAL_ERROR, safeErrorMessage(error as Error));
   }
 });
@@ -1760,7 +1784,7 @@ router.post('/anilist/preview', requireAuth, async (req, res) => {
       totalResults: null,
     });
   } catch (error) {
-    log.error('POST /anilist/preview error', { error: (error as Error).message });
+    log.error('POST /anilist/preview error', { error: error });
     sendError(res, 500, ErrorCodes.INTERNAL_ERROR, safeErrorMessage(error as Error));
   }
 });
@@ -1774,7 +1798,7 @@ router.get('/anilist/studios', requireAuth, async (req, res) => {
     const studios = await anilist.searchStudios(query);
     res.json({ studios });
   } catch (error) {
-    log.error('GET /anilist/studios error', { error: (error as Error).message });
+    log.error('GET /anilist/studios error', { error: error });
     sendError(res, 500, ErrorCodes.INTERNAL_ERROR, safeErrorMessage(error as Error));
   }
 });
@@ -1836,7 +1860,7 @@ router.post('/mal/preview', requireAuth, async (req, res) => {
       totalResults: null,
     });
   } catch (error) {
-    log.error('POST /mal/preview error', { error: (error as Error).message });
+    log.error('POST /mal/preview error', { error: error });
     if (error instanceof AppError) {
       return sendError(res, error.statusCode, error.code, error.message);
     }
@@ -1878,7 +1902,7 @@ router.post('/kitsu/preview', requireAuth, async (req, res) => {
       totalResults: null,
     });
   } catch (error) {
-    log.error('POST /mal/preview error', { error: (error as Error).message });
+    log.error('POST /mal/preview error', { error: error });
     sendError(res, 500, ErrorCodes.INTERNAL_ERROR, safeErrorMessage(error as Error));
   }
 });
@@ -1914,7 +1938,7 @@ router.post('/kitsu/preview', requireAuth, async (req, res) => {
     });
     res.json({ metas: metasWithPreviewPoster, totalResults: null });
   } catch (error) {
-    log.error('POST /kitsu/preview error', { error: (error as Error).message });
+    log.error('POST /kitsu/preview error', { error: error });
     sendError(res, 500, ErrorCodes.INTERNAL_ERROR, safeErrorMessage(error as Error));
   }
 });
@@ -1981,7 +2005,7 @@ router.post('/simkl/preview', requireAuth, async (req, res) => {
       totalResults: null,
     });
   } catch (error) {
-    log.error('POST /simkl/preview error', { error: (error as Error).message });
+    log.error('POST /simkl/preview error', { error: error });
     sendError(res, 500, ErrorCodes.INTERNAL_ERROR, safeErrorMessage(error as Error));
   }
 });
@@ -2002,7 +2026,7 @@ router.get('/geo/cities', requireAuth, async (req, res) => {
     const results = await searchCities(query, limit);
     res.json({ results });
   } catch (error) {
-    log.error('GET /geo/cities error', { error: (error as Error).message });
+    log.error('GET /geo/cities error', { error: error });
     sendError(res, 500, ErrorCodes.INTERNAL_ERROR, safeErrorMessage(error as Error));
   }
 });
@@ -2113,7 +2137,7 @@ router.post('/preview', requireAuth, resolveApiKey, async (req, res) => {
         } catch (err) {
           log.warn('Failed to fetch localized genres for preview', {
             displayLanguage,
-            error: (err as Error).message,
+            error: err,
           });
         }
       }
@@ -2188,7 +2212,7 @@ router.get('/stats', async (req, res) => {
       addonVariant: config.addon.variant,
     });
   } catch (error) {
-    log.error('GET /stats error', { error: (error as Error).message });
+    log.error('GET /stats error', { error: error });
     sendError(res, 500, ErrorCodes.INTERNAL_ERROR, safeErrorMessage(error as Error));
   }
 });
@@ -2249,7 +2273,7 @@ router.post('/config', requireAuth, resolveApiKey, strictRateLimit, async (req, 
     log.info('Config created', { userId: newUserId, catalogCount: response.catalogs.length });
     res.json(response);
   } catch (error) {
-    log.error('POST /config error', { error: (error as Error).message });
+    log.error('POST /config error', { error: error });
     if (error instanceof AppError) {
       return sendError(res, error.statusCode, error.code, error.message);
     }
@@ -2284,7 +2308,7 @@ router.get('/config/:userId', requireAuth, requireConfigOwnership, async (req, r
     });
     res.json(response);
   } catch (error) {
-    log.error('GET /config/:userId error', { error: (error as Error).message });
+    log.error('GET /config/:userId error', { error: error });
     sendError(res, 500, ErrorCodes.INTERNAL_ERROR, safeErrorMessage(error as Error));
   }
 });
@@ -2355,7 +2379,7 @@ router.put(
       log.info('Config updated', { userId, catalogCount: response.catalogs.length });
       res.json(response);
     } catch (error) {
-      log.error('PUT /config/:userId error', { error: (error as Error).message });
+      log.error('PUT /config/:userId error', { error: error });
       if (error instanceof AppError) {
         return sendError(res, error.statusCode, error.code, error.message);
       }
@@ -2388,7 +2412,7 @@ router.delete(
       log.info('Config deleted', { userId });
       res.json(result);
     } catch (error) {
-      log.error('DELETE /config/:userId error', { error: (error as Error).message });
+      log.error('DELETE /config/:userId error', { error: error });
 
       if (
         (error as Error).message.includes('not found') ||

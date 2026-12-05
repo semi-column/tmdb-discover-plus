@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect } from 'react';
 import { api } from '../services/api';
+import { logger } from '../utils/logger';
 
 const defaultPreferences = {
   showAdultContent: false,
@@ -84,7 +85,7 @@ export function useConfig(initialUserId = null) {
           api.clearLegacyApiKey();
         } catch (e) {
           if (e.recoveryConfigs?.length) setRecoveryConfigs(e.recoveryConfigs);
-          console.warn('Legacy key migration failed:', e);
+          logger.warn('Legacy key migration failed', e);
           api.clearLegacyApiKey();
         }
       }

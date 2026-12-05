@@ -39,7 +39,7 @@ export async function getLanguages(apiKey: string): Promise<TmdbLanguage[]> {
     const cached = (await cache.get(cacheKey)) as TmdbLanguage[] | null;
     if (cached) return cached;
   } catch (e) {
-    log.debug('Cache get failed', { key: cacheKey, error: (e as Error).message });
+    log.warn('Cache get failed', { key: cacheKey, error: e });
   }
 
   const data = (await tmdbFetch('/configuration/languages', apiKey)) as TmdbLanguage[];
@@ -51,7 +51,7 @@ export async function getLanguages(apiKey: string): Promise<TmdbLanguage[]> {
     try {
       await cache.set(cacheKey, sorted, CACHE_TTLS.TMDB_REFERENCE);
     } catch (e) {
-      log.debug('Cache set failed', { key: cacheKey, error: (e as Error).message });
+      log.warn('Cache set failed', { key: cacheKey, error: e });
     }
   }
 
@@ -66,7 +66,7 @@ export async function getOriginalLanguages(apiKey: string): Promise<TmdbLanguage
     const cached = (await cache.get(cacheKey)) as TmdbLanguage[] | null;
     if (cached) return cached;
   } catch (e) {
-    log.debug('Cache get failed', { key: cacheKey, error: (e as Error).message });
+    log.warn('Cache get failed', { key: cacheKey, error: e });
   }
 
   const data = (await tmdbFetch('/configuration/languages', apiKey)) as TmdbLanguage[];
@@ -78,7 +78,7 @@ export async function getOriginalLanguages(apiKey: string): Promise<TmdbLanguage
     try {
       await cache.set(cacheKey, sorted, CACHE_TTLS.TMDB_REFERENCE);
     } catch (e) {
-      log.debug('Cache set failed', { key: cacheKey, error: (e as Error).message });
+      log.warn('Cache set failed', { key: cacheKey, error: e });
     }
   }
 
@@ -93,7 +93,7 @@ export async function getCountries(apiKey: string): Promise<TmdbCountry[]> {
     const cached = (await cache.get(cacheKey)) as TmdbCountry[] | null;
     if (cached) return cached;
   } catch (e) {
-    log.debug('Cache get failed', { key: cacheKey, error: (e as Error).message });
+    log.warn('Cache get failed', { key: cacheKey, error: e });
   }
 
   const data = (await tmdbFetch('/configuration/countries', apiKey)) as TmdbCountry[];
@@ -103,7 +103,7 @@ export async function getCountries(apiKey: string): Promise<TmdbCountry[]> {
     try {
       await cache.set(cacheKey, sorted, CACHE_TTLS.TMDB_REFERENCE);
     } catch (e) {
-      log.debug('Cache set failed', { key: cacheKey, error: (e as Error).message });
+      log.warn('Cache set failed', { key: cacheKey, error: e });
     }
   }
 
@@ -122,7 +122,7 @@ export async function getCertifications(
     const cached = (await cache.get(cacheKey)) as TmdbCertificationMap | null;
     if (cached) return cached;
   } catch (e) {
-    log.debug('Cache get failed', { key: cacheKey, error: (e as Error).message });
+    log.warn('Cache get failed', { key: cacheKey, error: e });
   }
 
   const data = (await tmdbFetch(`/certification/${mediaType}/list`, apiKey)) as {
@@ -134,7 +134,7 @@ export async function getCertifications(
     try {
       await cache.set(cacheKey, certs, CACHE_TTLS.TMDB_REFERENCE);
     } catch (e) {
-      log.debug('Cache set failed', { key: cacheKey, error: (e as Error).message });
+      log.warn('Cache set failed', { key: cacheKey, error: e });
     }
   }
 
@@ -149,7 +149,7 @@ export async function getWatchRegions(apiKey: string): Promise<TmdbWatchRegion[]
     const cached = (await cache.get(cacheKey)) as TmdbWatchRegion[] | null;
     if (cached) return cached;
   } catch (e) {
-    log.debug('Cache get failed', { key: cacheKey, error: (e as Error).message });
+    log.warn('Cache get failed', { key: cacheKey, error: e });
   }
 
   const data = (await tmdbFetch('/watch/providers/regions', apiKey)) as {
@@ -162,7 +162,7 @@ export async function getWatchRegions(apiKey: string): Promise<TmdbWatchRegion[]
     try {
       await cache.set(cacheKey, sorted, CACHE_TTLS.TMDB_REFERENCE);
     } catch (e) {
-      log.debug('Cache set failed', { key: cacheKey, error: (e as Error).message });
+      log.warn('Cache set failed', { key: cacheKey, error: e });
     }
   }
 
@@ -182,7 +182,7 @@ export async function getWatchProviders(
     const cached = (await cache.get(cacheKey)) as TmdbWatchProvider[] | null;
     if (cached) return cached;
   } catch (e) {
-    log.debug('Cache get failed', { key: cacheKey, error: (e as Error).message });
+    log.warn('Cache get failed', { key: cacheKey, error: e });
   }
 
   const params = { watch_region: region };
@@ -196,7 +196,7 @@ export async function getWatchProviders(
     try {
       await cache.set(cacheKey, sorted, CACHE_TTLS.TMDB_WATCH_PROVIDERS);
     } catch (e) {
-      log.debug('Cache set failed', { key: cacheKey, error: (e as Error).message });
+      log.warn('Cache set failed', { key: cacheKey, error: e });
     }
   }
 

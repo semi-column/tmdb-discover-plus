@@ -44,7 +44,7 @@ async function resolveValidApiKey(apiKeyId: string, res: Response): Promise<stri
 
     return apiKey;
   } catch (error) {
-    log.error('API key validation failed', { error: (error as Error).message });
+    log.error('API key validation failed', { error: error });
     res.set('Cache-Control', 'no-store');
     sendError(res, 503, ErrorCodes.TMDB_UNAVAILABLE, 'Could not verify TMDB API key');
     return null;
@@ -111,7 +111,7 @@ export async function requireConfigOwnership(req: Request, res: Response, next: 
     req.apiKey = configApiKey;
     next();
   } catch (error) {
-    log.error('Ownership check error', { userId, error: (error as Error).message });
+    log.error('Ownership check error', { userId, error: error });
     return sendError(res, 500, ErrorCodes.INTERNAL_ERROR, 'Authorization failed');
   }
 }

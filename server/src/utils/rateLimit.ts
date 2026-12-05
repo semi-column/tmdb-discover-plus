@@ -4,6 +4,7 @@ import { awaitRedisCommand, redisRecoveryOptions } from './redisConnection.ts';
 import { AppError, ErrorCodes } from './AppError.ts';
 import { TIMEOUTS } from '../constants.ts';
 import { config } from '../config.ts';
+import { getClientIp } from '../services/observability/identity.ts';
 import type { RedisClientType } from 'redis';
 import type { Request, Response, NextFunction } from 'express';
 
@@ -43,13 +44,13 @@ if (config.cache.redisUrl) {
     });
     rateLimitRedis = redisClient;
     redisClient.on('error', (err: Error) =>
-      log.warn('Redis rate-limit client error', { error: err.message })
+      log.warn('Redis rate-limit client error', { error: err })
     );
     // Don't block startup or fall back to per-pod memory limits: keep retrying in the
     // background while /ready and the request gate fail closed until Redis is ready.
     redisClient.connect().then(
       () => log.info('Rate-limit Redis connected'),
-      (error: Error) => log.warn('Rate-limit Redis connection stopped', { error: error.message })
+      (error: Error) => log.warn('Rate-limit Redis connection stopped', { error: error })
     );
     class RecoverableRedisStore extends RedisStore {
       // Scripts reload on first use, so a store created before Redis is ready is fine.
@@ -92,7 +93,7 @@ if (config.cache.redisUrl) {
             return await awaitRedisCommand(redisClient.sendCommand(args));
           } catch (error) {
             if (error instanceof Error && /^NOSCRIPT(?:\s|$)/.test(error.message)) throw error;
-            log.warn('Redis rate-limit command failed', { error: (error as Error).message });
+            log.warn('Redis rate-limit command failed', { error: error });
             throw new AppError(
               503,
               ErrorCodes.RATE_LIMIT_UNAVAILABLE,
@@ -107,7 +108,7 @@ if (config.cache.redisUrl) {
   } catch (err) {
     destroyRateLimitRedis();
     log.warn('Redis rate-limit store unavailable, using in-memory', {
-      error: (err as Error).message,
+      error: err,
     });
   }
 }
@@ -116,7 +117,7 @@ function skipRateLimit(req: Request): boolean {
   if (config.features.disableRateLimit) return true;
 
   const isDevOrTest = config.nodeEnv === 'development' || config.nodeEnv === 'test';
-  const ip = req.ip;
+  const ip = getClientIp(req);
   const isLocalhost =
     ip === '127.0.0.1' || ip === '::1' || ip === 'localhost' || ip === '::ffff:127.0.0.1';
 
@@ -158,10 +159,11 @@ function rejectRateLimit(
     1,
     Math.ceil(((resetTime?.getTime() ?? Date.now() + 60_000) - Date.now()) / 1000)
   );
-  const suppressedSinceLastLog = shouldLogRateLimit(`${policy}:${req.ip}`);
+  const clientIp = getClientIp(req);
+  const suppressedSinceLastLog = shouldLogRateLimit(`${policy}:${clientIp}`);
   if (suppressedSinceLastLog !== false) {
     log.warn('Rate limit exceeded', {
-      ip: req.ip,
+      ip: clientIp,
       url: req.originalUrl,
       policy,
       limit,
@@ -178,6 +180,7 @@ const baseOptions: Partial<Options> = {
   standardHeaders: true,
   legacyHeaders: true,
   validate: { trustProxy: true },
+  keyGenerator: (req) => ipKeyGenerator(getClientIp(req)),
   skip: skipRateLimit,
   handler: (req, res, _next, options) => {
     const retryAfter = Number(res.getHeader('Retry-After'));
@@ -261,7 +264,7 @@ export const invalidAddonRateLimit = rateLimit({
 export async function checkInvalidAddonRateLimit(req: Request, res: Response, next: NextFunction) {
   if (skipRateLimit(req)) return next();
   try {
-    const entry = await invalidAddonRateLimit.getKey(ipKeyGenerator(req.ip || ''));
+    const entry = await invalidAddonRateLimit.getKey(ipKeyGenerator(getClientIp(req)));
     if (
       entry &&
       entry.totalHits >= 30 &&

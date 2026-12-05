@@ -1,3 +1,5 @@
+import { logger } from '../utils/logger';
+
 const BASE = '/api/admin';
 
 export class AdminApiError extends Error {
@@ -14,19 +16,40 @@ async function request(path, { method = 'GET', body, params } = {}) {
       if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v));
     }
   }
-  const res = await fetch(url, {
-    method,
-    credentials: 'same-origin',
-    headers: {
-      'X-Admin-Request': '1',
-      ...(body ? { 'Content-Type': 'application/json' } : {}),
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const data = await res.json().catch(() => ({}));
+  let res;
+  try {
+    res = await fetch(url, {
+      method,
+      credentials: 'same-origin',
+      headers: {
+        'X-Admin-Request': '1',
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch (error) {
+    logger.warn('Admin API network request failed', error, {
+      component: 'Admin API',
+      path: url.pathname,
+      method,
+    });
+    throw error;
+  }
+  let data;
+  try {
+    data = await res.json();
+  } catch (error) {
+    error.requestId = res.headers?.get('X-Request-Id');
+    logger.warn('Admin API response could not be decoded', error);
+    if (res.ok) throw error;
+    data = {};
+  }
   if (!res.ok) {
     if (res.status === 401) window.dispatchEvent(new Event('admin:unauthorized'));
-    throw new AdminApiError(res.status, data.error || `Request failed (${res.status})`);
+    const error = new AdminApiError(res.status, data.error || `Request failed (${res.status})`);
+    error.requestId = data.requestId || res.headers?.get('X-Request-Id');
+    logger[res.status >= 500 ? 'error' : 'warn']('Admin API request failed', error);
+    throw error;
   }
   return data;
 }
@@ -43,6 +66,10 @@ export const adminApi = {
   groups: (params) => request('/requests/groups', { params }),
   trace: (requestId) => request(`/requests/${encodeURIComponent(requestId)}`),
   errors: (params) => request('/errors', { params }),
+  logs: (params) => request('/logs', { params }),
+  logging: () => request('/logging'),
+  setDebugLogging: (debugEnabled) =>
+    request('/logging', { method: 'PATCH', body: { debugEnabled } }),
   errorGroup: (fp) => request(`/errors/${encodeURIComponent(fp)}`),
   setErrorStatus: (fp, status) =>
     request(`/errors/${encodeURIComponent(fp)}`, { method: 'PATCH', body: { status } }),
@@ -73,7 +100,7 @@ export async function downloadExport(params) {
 }
 
 /** EventSource can't send custom headers, so the live tail is read from a fetch stream. */
-export function openLiveStream({ onBacklog, onRequests, onError }) {
+export function openLiveStream({ onBacklog, onRequests, onLogs, onLogBacklog, onGap, onError }) {
   const controller = new AbortController();
   (async () => {
     try {
@@ -100,11 +127,17 @@ export function openLiveStream({ onBacklog, onRequests, onError }) {
           const parsed = JSON.parse(data);
           if (event === 'backlog') onBacklog(parsed);
           else if (event === 'requests') onRequests(parsed);
+          else if (event === 'logs') onLogs?.(parsed);
+          else if (event === 'log-backlog') onLogBacklog?.(parsed);
+          else if (event === 'gap') onGap?.(parsed.message);
         }
       }
       if (!controller.signal.aborted) onError(new Error('Live stream ended'));
     } catch (err) {
-      if (!controller.signal.aborted) onError(err);
+      if (!controller.signal.aborted) {
+        logger.warn('Admin live stream interrupted', err);
+        onError(err);
+      }
     }
   })();
   return () => controller.abort();

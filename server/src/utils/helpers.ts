@@ -8,7 +8,7 @@ export function shuffleArray<T>(array: T[]): T[] {
 }
 
 import { config } from '../config.ts';
-import { createLogger } from './logger.ts';
+import { logRepeatedFailure } from './logger.ts';
 
 export function getBaseUrl(req: {
   get: (name: string) => string | undefined;
@@ -65,9 +65,9 @@ export function setNoCacheHeaders(res: { set: (name: string, value: string) => v
   res.set('Expires', '0');
 }
 
-const swallowLog = createLogger('swallowed');
-
-export function logSwallowedError(context: string, error: unknown): void {
-  const msg = error instanceof Error ? error.message : String(error);
-  swallowLog.debug(context, { error: msg });
+export function logSwallowedError(context: string, error: unknown): void;
+export function logSwallowedError<T>(context: string, error: unknown, fallback: T): T;
+export function logSwallowedError(context: string, error: unknown, fallback?: unknown): unknown {
+  logRepeatedFailure(context, 'Operation failed; using fallback', error);
+  return fallback;
 }

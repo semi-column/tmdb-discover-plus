@@ -30,6 +30,8 @@ export const EXTRA_FILTERS = [
   { key: 'q', label: 'Path contains' },
   { key: 'userId', label: 'Config ID', placeholder: 'raw ID, hashed server-side' },
   { key: 'userHash', label: 'Config hash' },
+  { key: 'ipHash', label: 'IP hash' },
+  { key: 'userAgent', label: 'User-Agent' },
   { key: 'requestId', label: 'Request ID' },
   { key: 'errorsOnly', label: 'Errors only (5xx or logged error)', type: 'flag' },
 ];
