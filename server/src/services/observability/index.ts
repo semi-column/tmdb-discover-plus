@@ -2,13 +2,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { config } from '../../config.ts';
 import { ADDON_VERSION } from '../../version.ts';
 import { AppError, ErrorCodes } from '../../utils/AppError.ts';
-import {
-  createLogger,
-  logRepeatedFailure,
-  setLogSink,
-  setRuntimeDebugLogging,
-  type LogLevel,
-} from '../../utils/logger.ts';
+import { createLogger, setLogSink, type LogLevel } from '../../utils/logger.ts';
 import { awaitRedisStartup } from '../../utils/redisConnection.ts';
 import { runShutdownStage } from '../../utils/shutdown.ts';
 import { getRequestLiveState } from '../../utils/requestContext.ts';
@@ -294,25 +288,6 @@ export async function initObservability(): Promise<void> {
   maintTimer.unref();
   stoppers.push(() => clearInterval(maintTimer));
 
-  const refreshDebugLogging = async () => {
-    try {
-      const enabled = await live.hasFlag('logs:debug');
-      if (started) setRuntimeDebugLogging(enabled);
-    } catch (error) {
-      if (started) {
-        setRuntimeDebugLogging(false);
-        logRepeatedFailure('obs', 'Runtime log-level state unavailable', error);
-      }
-    }
-  };
-  void refreshDebugLogging();
-  const debugTimer = setInterval(() => void refreshDebugLogging(), 5_000);
-  debugTimer.unref();
-  stoppers.push(() => {
-    clearInterval(debugTimer);
-    setRuntimeDebugLogging(false);
-  });
-
   log.info('Observability started', {
     instance: INSTANCE_ID,
     live: live.driver,
@@ -366,7 +341,6 @@ async function openHistory(): Promise<HistoryStore> {
 
 export async function stopObservability(): Promise<void> {
   if (!started) {
-    setRuntimeDebugLogging(false);
     setLogSink(null);
     return;
   }

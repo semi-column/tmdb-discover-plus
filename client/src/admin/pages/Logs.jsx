@@ -1,90 +1,42 @@
 import { useState } from 'react';
-import { adminApi } from '../api.js';
-import { useAsync } from '../hooks.js';
+import { useLogHistory } from '../hooks.js';
 import { EMPTY_LOG_FILTERS } from '../filters.js';
 import { ErrorNote, Loading, Panel } from '../components/ui.jsx';
 import { LogFilters, LogTerminal } from '../components/LogTerminal.jsx';
 
-export function Logs({ rangeParams = { range: '24h' }, onOpenTrace, meta }) {
+export function Logs({ rangeParams = { range: '24h' }, onOpenTrace }) {
   const [filters, setFilters] = useState(EMPTY_LOG_FILTERS);
-  const [toggleError, setToggleError] = useState(null);
-  const { data, error, loading } = useAsync(
-    () =>
-      adminApi.logs({
-        ...rangeParams,
-        ...Object.fromEntries(Object.entries(filters).filter(([, value]) => value)),
-        limit: 500,
-      }),
-    [
-      rangeParams.from,
-      rangeParams.to,
-      rangeParams.range,
-      filters.level,
-      filters.q,
-      filters.context,
-      filters.requestId,
-    ],
-    { pollMs: 10_000 }
-  );
-  const logging = useAsync(() => adminApi.logging(), [], { pollMs: 10_000 });
-
-  const toggleDebug = async () => {
-    setToggleError(null);
-    try {
-      await adminApi.setDebugLogging(!logging.data?.debugEnabled);
-      logging.reload();
-    } catch (err) {
-      setToggleError(err);
-    }
-  };
+  const history = useLogHistory(rangeParams, filters);
 
   return (
     <div className="adm-stack">
-      <ErrorNote error={error} />
-      <ErrorNote error={logging.error} />
-      <ErrorNote error={toggleError} />
-      <Panel
-        title="Application logs"
-        actions={
-          <label className="adm-filter-check">
-            <input
-              type="checkbox"
-              checked={!!logging.data?.debugEnabled}
-              disabled={logging.loading && !logging.data}
-              onChange={toggleDebug}
-            />
-            <span>
-              Debug logging for {meta?.capabilities?.sharedLive ? 'all instances' : 'this instance'}{' '}
-              · 1h
-            </span>
-          </label>
-        }
-      >
+      <Panel title="Application logs">
+        <ErrorNote error={history.error} />
         <p className="adm-muted">
           Logs are redacted before storage. Warning/error groups remain on Errors; this view also
-          shows individual events and info/debug output. Debug mode expires automatically after one
-          hour. Results are limited to the newest 500 matching events. Scroll up to stop following
-          new logs.
+          shows individual events including debug logs, which are always collected. Scroll up to
+          load older logs in this range; new logs are followed while you are at the bottom.
         </p>
         <LogFilters value={filters} onApply={setFilters} />
-        {loading && data && (
-          <p className="adm-muted" role="status">
-            Updating logs...
-          </p>
-        )}
-        {loading && !data ? (
+        {history.loading ? (
           <Loading />
-        ) : data ? (
+        ) : (
           <LogTerminal
-            rows={data.rows || []}
+            key={JSON.stringify({ ...rangeParams, ...filters })}
+            rows={history.rows}
+            onLoadOlder={history.loadOlder}
+            hasOlder={history.hasOlder}
+            loadingOlder={history.loadingOlder}
             onOpenTrace={onOpenTrace}
             empty={
-              Object.values(filters).some(Boolean)
-                ? 'No logs match these filters.'
-                : 'No logs in this range.'
+              history.error
+                ? 'Log history could not be loaded.'
+                : Object.values(filters).some(Boolean)
+                  ? 'No logs match these filters.'
+                  : 'No logs in this range.'
             }
           />
-        ) : null}
+        )}
       </Panel>
     </div>
   );

@@ -158,6 +158,8 @@ CREATE TABLE IF NOT EXISTS obs_app_logs (
   route      text NOT NULL
 ) PARTITION BY RANGE (ts);
 CREATE INDEX IF NOT EXISTS obs_app_logs_ts_idx ON obs_app_logs (ts DESC);
+ALTER TABLE obs_app_logs ADD COLUMN IF NOT EXISTS id bigserial;
+CREATE INDEX IF NOT EXISTS obs_app_logs_cursor_idx ON obs_app_logs (ts DESC, id DESC);
 CREATE INDEX IF NOT EXISTS obs_app_logs_request_idx ON obs_app_logs (request_id, ts);
 CREATE INDEX IF NOT EXISTS obs_app_logs_context_idx ON obs_app_logs (context, ts DESC);
 ALTER TABLE obs_error_groups ADD COLUMN IF NOT EXISTS classification text NOT NULL DEFAULT '';
@@ -526,6 +528,12 @@ export class PostgresHistory implements HistoryStore {
   async listLogs(range: TimeRange, filter: AppLogFilter, limit: number) {
     const params: unknown[] = [new Date(range.from), new Date(range.to)];
     const where = ['ts >= $1', 'ts <= $2'];
+    const newer = filter.direction === 'newer';
+    if (filter.cursor) {
+      if (!/^[1-9]\d{0,18}$/.test(filter.cursor.id)) throw new RangeError('Invalid log cursor');
+      params.push(filter.cursor.ts, filter.cursor.id);
+      where.push(`(ts, id) ${newer ? '>' : '<'} ($3, $4::bigint)`);
+    }
     const add = (column: string, value: string) => {
       params.push(value);
       where.push(`${column} = $${params.length}`);
@@ -539,8 +547,9 @@ export class PostgresHistory implements HistoryStore {
     }
     params.push(limit);
     const { rows } = await this.reader(range)(
-      `SELECT ts, level, context, message, data, request_id, instance, route
-       FROM obs_app_logs WHERE ${where.join(' AND ')} ORDER BY ts DESC LIMIT $${params.length}`,
+      `SELECT id::text, ts, level, context, message, data, request_id, instance, route
+       FROM obs_app_logs WHERE ${where.join(' AND ')}
+       ORDER BY ts ${newer ? 'ASC' : 'DESC'}, id ${newer ? 'ASC' : 'DESC'} LIMIT $${params.length}`,
       params
     );
     return rows;

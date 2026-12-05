@@ -6,6 +6,8 @@ import { MongoHistory } from '../../src/services/observability/history/mongo.ts'
 import { PostgresHistory } from '../../src/services/observability/history/postgres.ts';
 import {
   parseErrorFilter,
+  parseLogCursor,
+  encodeLogCursor,
   parseRequestFilter,
   weightedPercentiles,
   type HistoryStore,
@@ -254,6 +256,48 @@ for (const backend of ['memory', 'postgres', 'mongo'] as const) {
       expect((await history.getTrace('r001')).logs).toMatchObject([
         { context: 'catalog', request_id: 'r001', message: 'cache miss' },
       ]);
+    });
+
+    it('paginates more than 500 logs without skipping equal timestamps or newly inserted logs', async () => {
+      const event: AppLogEvent = {
+        ts: now,
+        level: 'debug',
+        context: 'pagination',
+        message: 'event',
+        data: null,
+        requestId: '',
+        instance: 'test',
+        route: '',
+      };
+      await history.insertLogs(
+        Array.from({ length: 505 }, (_, index) => ({
+          ...event,
+          message: `event-${index}`,
+        }))
+      );
+      const first = await history.listLogs(range, { context: 'pagination' }, 500);
+      expect(first).toHaveLength(500);
+      await history.insertLogs([{ ...event, message: 'new event' }]);
+      const older = await history.listLogs(
+        range,
+        {
+          context: 'pagination',
+          cursor: parseLogCursor(encodeLogCursor(first[499])),
+        },
+        500
+      );
+      expect(older).toHaveLength(5);
+      expect(new Set([...first, ...older].map((row) => row.id)).size).toBe(505);
+      const newer = await history.listLogs(
+        range,
+        {
+          context: 'pagination',
+          direction: 'newer',
+          cursor: parseLogCursor(encodeLogCursor(first[0])),
+        },
+        500
+      );
+      expect(newer.map((row) => row.message)).toEqual(['new event']);
     });
 
     it('returns exact raw headline, route and bucket percentiles, not histogram bounds', async () => {

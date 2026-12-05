@@ -317,7 +317,7 @@ and source availability depend on instance/user configuration.
 
 | Variable             | Description                                                                   | Default |
 | -------------------- | ----------------------------------------------------------------------------- | ------- |
-| `LOG_LEVEL`          | `debug`, `info`, `warn`, `error`                                              | `info`  |
+| `LOG_LEVEL`          | stdout threshold: `debug`, `info`, `warn`, `error`                            | `debug` |
 | `LOG_FORMAT`         | `text` or `json`                                                              | `text`  |
 | `DISABLE_RATE_LIMIT` | Disable app rate limits only in `development`/`test`; ignored in production   | `false` |
 | `ADDON_VARIANT`      | `nightly` changes addon identity/name and resource defaults; unset for stable | Stable  |
@@ -387,17 +387,20 @@ tables/indexes cannot be opened; check the dashboard persistence indicator.
 History caps do not delete ordinary application data.
 
 The Application logs panel stores redacted logger events alongside request
-history and links request-scoped entries into traces. All info/warn/error events
+history and links request-scoped entries into traces. All debug/info/warn/error events
 are collected independently of the stdout `LOG_LEVEL`; stdout still respects
 that explicit setting. Startup and internal observability failures are included.
 History and live logs appear in a terminal view with message/context search and
 level, exact context and request ID filters. History searches the selected time
-range and returns at most 500 events; live filters apply to the latest 500 buffered
-events. Scroll up to pause automatic following without stopping collection.
-Admins can temporarily enable debug output for one hour; a Redis-backed live store applies the switch
-across instances, while the in-memory live store applies it only to that
-instance. The switch fails closed when Redis is unavailable and has a local
-one-hour safety deadline.
+range in cursor pages of up to 500 events, not a 500-event UI limit. Both log views
+load older retained logs when scrolling up and preserve the scroll position.
+New history events are fetched in forward cursor pages so bursts do not skip
+events; polling overlaps the previous minute to include delayed cross-pod writes.
+Live filters also search retained history in the selected range.
+The terminal fills the remaining viewport height. Scroll up to pause automatic
+following without stopping collection. Debug capture is always enabled; there
+is no temporary admin switch or expiry. Explicit `LOG_LEVEL` overrides affect
+stdout only, not admin log capture.
 
 Live application logs use the authenticated SSE stream, published across pods
 through Redis when configured (otherwise this process). Events arrive in roughly

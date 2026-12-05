@@ -67,9 +67,6 @@ export const adminApi = {
   trace: (requestId) => request(`/requests/${encodeURIComponent(requestId)}`),
   errors: (params) => request('/errors', { params }),
   logs: (params) => request('/logs', { params }),
-  logging: () => request('/logging'),
-  setDebugLogging: (debugEnabled) =>
-    request('/logging', { method: 'PATCH', body: { debugEnabled } }),
   errorGroup: (fp) => request(`/errors/${encodeURIComponent(fp)}`),
   setErrorStatus: (fp, status) =>
     request(`/errors/${encodeURIComponent(fp)}`, { method: 'PATCH', body: { status } }),

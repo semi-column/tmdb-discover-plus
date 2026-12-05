@@ -1,10 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  createLogger,
-  logRepeatedFailure,
-  setLogSink,
-  setRuntimeDebugLogging,
-} from '../../src/utils/logger.ts';
+import { createLogger, logRepeatedFailure, setLogSink } from '../../src/utils/logger.ts';
 import { logSwallowedError } from '../../src/utils/helpers.ts';
 
 vi.mock('../../src/config.ts', async (importOriginal) => {
@@ -14,7 +9,6 @@ vi.mock('../../src/config.ts', async (importOriginal) => {
 
 afterEach(() => {
   setLogSink(null);
-  setRuntimeDebugLogging(false);
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -110,14 +104,13 @@ describe('default application logging', () => {
     expect(sink.mock.calls[1][3].suppressedSinceLastLog).toBe(1);
   });
 
-  it('expires runtime debug locally even if its remote flag is never refreshed', () => {
+  it('captures debug logs permanently even when stdout is configured for info', () => {
     vi.useFakeTimers();
     const sink = vi.fn();
     setLogSink(sink);
-    setRuntimeDebugLogging(true);
     createLogger('test-expiry').debug('visible');
     vi.advanceTimersByTime(3_600_001);
-    createLogger('test-expiry').debug('expired');
-    expect(sink.mock.calls.map((call) => call[2])).toEqual(['visible']);
+    createLogger('test-expiry').debug('still visible');
+    expect(sink.mock.calls.map((call) => call[2])).toEqual(['visible', 'still visible']);
   });
 });

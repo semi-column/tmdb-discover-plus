@@ -151,7 +151,7 @@ export const config = Object.freeze({
   }),
 
   logging: Object.freeze({
-    level: env('LOG_LEVEL', 'info').toLowerCase(),
+    level: env('LOG_LEVEL', 'debug').toLowerCase(),
     format: env('LOG_FORMAT', 'text'),
   }),
 

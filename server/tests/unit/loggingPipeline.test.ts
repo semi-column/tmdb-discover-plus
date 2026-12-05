@@ -47,6 +47,7 @@ it('delivers default startup, request and fallback logs into actual history, tra
   app.get('/operation', (_req, res) => {
     const data = logSwallowedError('pipeline-fallback', new Error('actual cause'), []);
     log.info('Operation completed');
+    log.debug('Debug diagnostic');
     res.json({ ok: true, data });
   });
   await request(app)
@@ -61,6 +62,7 @@ it('delivers default startup, request and fallback logs into actual history, tra
     expect.arrayContaining([
       expect.objectContaining({ level: 'warn', context: 'pipeline-fallback' }),
       expect.objectContaining({ level: 'info', message: 'Operation completed' }),
+      expect.objectContaining({ level: 'debug', message: 'Debug diagnostic' }),
       expect.objectContaining({ level: 'info', message: 'Request completed' }),
     ])
   );
@@ -70,6 +72,11 @@ it('delivers default startup, request and fallback logs into actual history, tra
     expect.arrayContaining([
       expect.objectContaining({ message: 'Startup diagnostic' }),
       expect.objectContaining({ requestId: 'default.trace', message: 'Operation completed' }),
+      expect.objectContaining({
+        requestId: 'default.trace',
+        level: 'debug',
+        message: 'Debug diagnostic',
+      }),
     ])
   );
 });

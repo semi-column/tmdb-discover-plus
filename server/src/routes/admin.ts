@@ -39,6 +39,8 @@ import {
 } from '../services/observability/liveQueries.ts';
 import {
   parseErrorFilter,
+  parseLogCursor,
+  encodeLogCursor,
   hasRequestConditions,
   parseGroupBy,
   parseRequestFilter,
@@ -578,42 +580,27 @@ router.get(
     const limit = raw.limit === undefined ? 200 : Number(raw.limit);
     if (!Number.isInteger(limit) || limit < 1 || limit > 500)
       throw new RangeError('limit must be an integer from 1 to 500');
+    if (raw.direction !== undefined && raw.direction !== 'older' && raw.direction !== 'newer')
+      throw new RangeError('direction must be older or newer');
+    const range = parseRange(raw, retention());
+    const rows = await history.listLogs(
+      range,
+      {
+        level,
+        context: text('context', 64),
+        q: text('q', 300),
+        requestId: text('requestId', 128),
+        cursor: parseLogCursor(raw.cursor),
+        direction: raw.direction === 'newer' ? 'newer' : 'older',
+      },
+      limit + 1
+    );
+    const page = rows.slice(0, limit);
     return {
-      rows: await history.listLogs(
-        parseRange(raw, retention()),
-        {
-          level,
-          context: text('context', 64),
-          q: text('q', 300),
-          requestId: text('requestId', 128),
-        },
-        limit
-      ),
+      rows: page,
+      range,
+      nextCursor: rows.length > limit ? encodeLogCursor(page[page.length - 1]) : null,
     };
-  })
-);
-
-router.get(
-  '/logging',
-  handle(async () => ({
-    debugEnabled: await (await getLiveStore()).hasFlag('logs:debug'),
-    debugDurationSeconds: 3600,
-  }))
-);
-
-router.patch(
-  '/logging',
-  handle(async (req) => {
-    const enabled = (req.body as { debugEnabled?: unknown } | undefined)?.debugEnabled;
-    if (typeof enabled !== 'boolean') throw new RangeError('debugEnabled must be a boolean');
-    const live = await getLiveStore();
-    if (enabled) await live.setFlag('logs:debug', 3600);
-    else await live.del('logs:debug');
-    log.info('Admin changed runtime debug logging', {
-      enabled,
-      durationSeconds: enabled ? 3600 : 0,
-    });
-    return { debugEnabled: enabled, debugDurationSeconds: enabled ? 3600 : 0 };
   })
 );
 

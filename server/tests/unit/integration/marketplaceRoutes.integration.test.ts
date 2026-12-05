@@ -132,6 +132,16 @@ beforeAll(async () => {
 
 // --- Auth rejection (Req 19.3) ---------------------------------------------
 
+it('does not expose full-config reconciliation endpoints', async () => {
+  const [start, status] = await Promise.all([
+    request(app).post('/marketplace/reconcile').set('Authorization', auth(ownerToken)),
+    request(app).get('/marketplace/reconcile/status').set('Authorization', auth(ownerToken)),
+  ]);
+
+  expect(start.status).toBe(404);
+  expect(status.status).toBe(404);
+});
+
 describe('auth rejection — requireAuth on mutations (Req 19.3, 21.x)', () => {
   it('POST /publish without a token is 401 with category + message', async () => {
     const res = await request(app)

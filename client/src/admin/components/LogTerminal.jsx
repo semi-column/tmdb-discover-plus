@@ -89,20 +89,49 @@ export function LogFilters({ value, onApply }) {
   );
 }
 
-export function LogTerminal({ rows, onOpenTrace, empty }) {
+export function LogTerminal({
+  rows,
+  onOpenTrace,
+  empty,
+  onLoadOlder,
+  hasOlder = false,
+  loadingOlder = false,
+}) {
   const outputRef = useRef(null);
   const following = useRef(true);
+  const anchor = useRef(null);
+  const [height, setHeight] = useState(180);
+
+  useLayoutEffect(() => {
+    const output = outputRef.current;
+    const resize = () =>
+      setHeight(Math.max(180, window.innerHeight - output.getBoundingClientRect().top - 24));
+    resize();
+    window.addEventListener('resize', resize);
+    const observer = new ResizeObserver(resize);
+    observer.observe(output.parentElement);
+    return () => {
+      window.removeEventListener('resize', resize);
+      observer.disconnect();
+    };
+  }, []);
 
   useLayoutEffect(() => {
     const output = outputRef.current;
     if (!rows.length) following.current = true;
     if (output && following.current) output.scrollTop = output.scrollHeight;
-  }, [rows]);
+    else if (anchor.current && output.contains(anchor.current.element)) {
+      output.scrollTop += anchor.current.element.getBoundingClientRect().top - anchor.current.top;
+    }
+    const element = output.querySelector('.adm-log-line');
+    anchor.current = element ? { element, top: element.getBoundingClientRect().top } : null;
+  }, [rows, height, hasOlder, loadingOlder]);
 
   return (
     <div
       ref={outputRef}
       className="adm-log-terminal"
+      style={{ height }}
       role="region"
       aria-label="Log output"
       // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Allow keyboard scrolling.
@@ -110,13 +139,26 @@ export function LogTerminal({ rows, onOpenTrace, empty }) {
       onScroll={(event) => {
         const output = event.currentTarget;
         following.current = output.scrollHeight - output.scrollTop - output.clientHeight < 24;
+        const element = output.querySelector('.adm-log-line');
+        anchor.current = element ? { element, top: element.getBoundingClientRect().top } : null;
+        if (output.scrollTop < 80 && hasOlder && !loadingOlder) onLoadOlder?.();
       }}
     >
+      {(hasOlder || loadingOlder) && (
+        <button
+          type="button"
+          className="adm-link adm-log-older"
+          onClick={onLoadOlder}
+          disabled={loadingOlder}
+        >
+          {loadingOlder ? <span role="status">Loading older logs…</span> : 'Load older logs'}
+        </button>
+      )}
       {rows.length ? (
-        [...rows].reverse().map((row, index) => {
+        [...rows].reverse().map((row) => {
           const requestId = row.request_id || row.requestId;
           return (
-            <div className="adm-log-line" key={`${row.ts}-${index}`}>
+            <div className="adm-log-line" key={row.id || JSON.stringify(row)}>
               <span className="adm-log-meta">[{fmtTime(row.ts)}]</span>{' '}
               <span className={`adm-log-level-${row.level}`}>[{row.level.toUpperCase()}]</span>{' '}
               <span className="adm-log-context">[{row.context}]</span>{' '}

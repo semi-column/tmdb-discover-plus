@@ -48,6 +48,63 @@ describe('admin with plain ADMIN_PASSWORD', () => {
   });
 });
 
+it('pages log history, validates cursors and no longer exposes temporary debug controls', async () => {
+  const { initObservability, stopObservability, getHistory } =
+    await import('../../src/services/observability/index.ts');
+  const { issueSession, ADMIN_COOKIE } = await import('../../src/services/admin/auth.ts');
+  await initObservability();
+  try {
+    const now = Date.now();
+    await getHistory()!.insertLogs(
+      Array.from({ length: 501 }, (_, index) => ({
+        ts: now,
+        level: 'debug' as const,
+        context: 'paging-test',
+        message: `log-${index}`,
+        data: null,
+        requestId: '',
+        instance: 'test',
+        route: '',
+      }))
+    );
+    const headers = { ...H, Cookie: `${ADMIN_COOKIE}=${issueSession().token}` };
+    const first = await request(app)
+      .get('/api/admin/logs')
+      .set(headers)
+      .query({ range: '1h', context: 'paging-test', limit: 500 });
+    expect(first.status).toBe(200);
+    expect(first.body.rows).toHaveLength(500);
+    expect(first.body.nextCursor).toEqual(expect.any(String));
+    const older = await request(app).get('/api/admin/logs').set(headers).query({
+      range: 'custom',
+      from: first.body.range.from,
+      to: first.body.range.to,
+      context: 'paging-test',
+      cursor: first.body.nextCursor,
+      limit: 500,
+    });
+    expect(older.status).toBe(200);
+    expect(older.body.rows).toHaveLength(1);
+    expect(older.body.nextCursor).toBeNull();
+    for (const query of [
+      { cursor: 'not-a-cursor' },
+      { cursor: `${new Date(now).toISOString()}|9999999999999999999` },
+      { direction: 'invalid' },
+      { limit: 501 },
+    ])
+      expect((await request(app).get('/api/admin/logs').set(headers).query(query)).status).toBe(
+        400
+      );
+    expect((await request(app).get('/api/admin/logging').set(headers)).status).toBe(404);
+    expect(
+      (await request(app).patch('/api/admin/logging').set(headers).send({ debugEnabled: false }))
+        .status
+    ).toBe(404);
+  } finally {
+    await stopObservability();
+  }
+});
+
 describe('admin configuration validation', () => {
   it('reports a too-short password and stays disabled', async () => {
     vi.resetModules();

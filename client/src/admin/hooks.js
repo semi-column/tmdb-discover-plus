@@ -1,4 +1,140 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { adminApi } from './api.js';
+
+const newestLogs = (rows) =>
+  [...new Map(rows.map((row) => [row.id, row])).values()].sort(
+    (a, b) =>
+      new Date(b.ts) - new Date(a.ts) || b.id.length - a.id.length || b.id.localeCompare(a.id)
+  );
+const EMPTY_LOG_HISTORY = {
+  rows: [],
+  loading: true,
+  loadingOlder: false,
+  hasOlder: false,
+  error: null,
+};
+
+/** Cursor pages retain older lines; polling reads forward so bursts cannot skip a page. */
+export function useLogHistory(rangeParams, filters, { enabled = true, paused = false } = {}) {
+  const [state, setState] = useState({ ...EMPTY_LOG_HISTORY, query: null });
+  const loadOlderRef = useRef(() => {});
+  const pausedRef = useRef(paused);
+  useEffect(() => {
+    pausedRef.current = paused;
+  }, [paused]);
+  const query = JSON.stringify({
+    ...rangeParams,
+    ...Object.fromEntries(Object.entries(filters).filter(([, value]) => value)),
+    limit: 500,
+  });
+
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    let polling = false;
+    let paging = false;
+    let olderCursor;
+    let snapshot;
+    let pollTo;
+    const params = JSON.parse(query);
+    const append = (rows) =>
+      setState((current) => ({ ...current, rows: newestLogs([...rows, ...current.rows]) }));
+    const fail = (error) => {
+      if (!cancelled)
+        setState((current) => ({
+          ...(current.query === query ? current : EMPTY_LOG_HISTORY),
+          query,
+          error,
+          loading: false,
+        }));
+    };
+    const initial = async () => {
+      polling = true;
+      try {
+        const data = await adminApi.logs(params);
+        if (cancelled) return;
+        olderCursor = data.nextCursor;
+        snapshot = data.range;
+        pollTo = data.range.to;
+        setState({
+          query,
+          rows: newestLogs(data.rows),
+          loading: false,
+          loadingOlder: false,
+          hasOlder: !!olderCursor,
+          error: null,
+        });
+      } catch (error) {
+        fail(error);
+      } finally {
+        polling = false;
+      }
+    };
+    const poll = async () => {
+      if (polling || pausedRef.current || document.visibilityState !== 'visible') return;
+      if (!snapshot) return initial();
+      polling = true;
+      try {
+        // Collectors flush independently across pods; overlap recent time to include late writes.
+        let range = {
+          ...params,
+          range: 'custom',
+          from: Math.max(snapshot.from, pollTo - 60_000),
+          to: params.to ?? Date.now(),
+        };
+        let cursor;
+        do {
+          const data = await adminApi.logs({ ...range, cursor, direction: 'newer' });
+          if (cancelled || pausedRef.current) return;
+          append(data.rows);
+          cursor = data.nextCursor;
+          range = { ...range, from: data.range.from, to: data.range.to };
+        } while (cursor);
+        pollTo = range.to;
+        if (!cancelled) setState((current) => ({ ...current, error: null }));
+      } catch (error) {
+        fail(error);
+      } finally {
+        polling = false;
+      }
+    };
+    loadOlderRef.current = async () => {
+      if (!olderCursor || paging) return;
+      paging = true;
+      setState((current) => ({ ...current, loadingOlder: true, error: null }));
+      try {
+        const data = await adminApi.logs({
+          ...params,
+          range: 'custom',
+          from: snapshot.from,
+          to: snapshot.to,
+          cursor: olderCursor,
+        });
+        if (cancelled) return;
+        olderCursor = data.nextCursor;
+        append(data.rows);
+        setState((current) => ({ ...current, hasOlder: !!olderCursor }));
+      } catch (error) {
+        fail(error);
+      } finally {
+        paging = false;
+        if (!cancelled) setState((current) => ({ ...current, loadingOlder: false }));
+      }
+    };
+    void initial();
+    const timer = setInterval(() => void poll(), 10_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      loadOlderRef.current = () => {};
+    };
+  }, [query, enabled]);
+
+  return {
+    ...(state.query === query ? state : EMPTY_LOG_HISTORY),
+    loadOlder: () => loadOlderRef.current(),
+  };
+}
 
 /** Loads data via `loader` whenever `deps` change; optional polling. Stale responses are dropped. */
 export function useAsync(loader, deps, { pollMs } = {}) {

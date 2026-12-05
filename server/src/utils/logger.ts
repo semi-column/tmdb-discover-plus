@@ -15,7 +15,6 @@ const LOG_LEVELS: Record<string, number> = {
 
 const currentLevel: number = LOG_LEVELS[config.logging.level] ?? LOG_LEVELS.info;
 const useJson: boolean = config.logging.format === 'json';
-let runtimeDebugUntil = 0;
 
 const SENSITIVE_KEYS = [
   'api_key',
@@ -212,12 +211,6 @@ export type LogSink = (
 let logSink: LogSink | null = null;
 let lastSinkFailureAt = -Infinity;
 
-/** The admin switch is time-limited by its caller and applies across logger instances. */
-export function setRuntimeDebugLogging(enabled: boolean): void {
-  if (!enabled) runtimeDebugUntil = 0;
-  else if (runtimeDebugUntil === 0) runtimeDebugUntil = Date.now() + 3_600_000;
-}
-
 /** Receives captured application logs after redaction. */
 export function setLogSink(sink: LogSink | null): void {
   logSink = sink;
@@ -249,14 +242,12 @@ function emit(
   message: string,
   data: Record<string, unknown> | null
 ): void {
-  const debugEnabled = runtimeDebugUntil > Date.now() || currentLevel <= LOG_LEVELS.debug;
-  if (level === 'debug' && !debugEnabled) return;
   trackRequestLog(level);
   const safeContext = sanitizeText(context);
   const safeMessage = sanitizeText(message);
   const safeData = data ? (sanitizeValue(data) as Record<string, unknown>) : null;
   emitToSink(level, safeContext, safeMessage, safeData);
-  if (currentLevel <= LOG_LEVELS[level] || (level === 'debug' && debugEnabled))
+  if (currentLevel <= LOG_LEVELS[level])
     output(level, formatMessage(level, safeContext, safeMessage, safeData));
 }
 

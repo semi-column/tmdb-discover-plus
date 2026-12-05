@@ -75,8 +75,9 @@ function toRequestRow(e: RequestEvent): Row {
   };
 }
 
-function toLogRow(e: AppLogEvent): Row {
+function toLogRow(e: AppLogEvent & { id: number }): Row {
   return {
+    id: String(e.id),
     ts: new Date(e.ts),
     level: e.level,
     context: e.context,
@@ -117,7 +118,8 @@ export class MemoryHistory implements HistoryStore {
   private requests: RequestEvent[] = [];
   private upstream: UpstreamEvent[] = [];
   private errorEvents: ErrorEvent[] = [];
-  private logs: AppLogEvent[] = [];
+  private logs: Array<AppLogEvent & { id: number }> = [];
+  private logSequence = 0;
   private groups = new Map<string, Row>();
   private system: SystemSample[] = [];
 
@@ -201,20 +203,31 @@ export class MemoryHistory implements HistoryStore {
   }
 
   async insertLogs(events: AppLogEvent[]) {
-    pushCapped(this.logs, events, this.maxEvents);
+    pushCapped(
+      this.logs,
+      events.map((event) => ({ ...event, id: ++this.logSequence })),
+      this.maxEvents
+    );
   }
 
   async listLogs(range: TimeRange, filter: AppLogFilter, limit: number) {
+    if (filter.cursor && !/^[1-9]\d{0,18}$/.test(filter.cursor.id))
+      throw new RangeError('Invalid log cursor');
+    const order = filter.direction === 'newer' ? 1 : -1;
     return this.logs
       .filter(
         (e) =>
           inRange(e.ts, range) &&
+          (!filter.cursor ||
+            (e.ts !== filter.cursor.ts.getTime()
+              ? (e.ts - filter.cursor.ts.getTime()) * order > 0
+              : (e.id - Number(filter.cursor.id)) * order > 0)) &&
           (!filter.level || e.level === filter.level) &&
           (!filter.context || e.context === filter.context) &&
           (!filter.requestId || e.requestId === filter.requestId) &&
           (!filter.q || `${e.context} ${e.message}`.toLowerCase().includes(filter.q.toLowerCase()))
       )
-      .sort((a, b) => b.ts - a.ts)
+      .sort((a, b) => (a.ts - b.ts || a.id - b.id) * order)
       .slice(0, limit)
       .map(toLogRow);
   }

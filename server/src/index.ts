@@ -527,28 +527,6 @@ async function start() {
     serverStatus.healthy = true;
     serverStatus.startedAt = new Date().toISOString();
 
-    // Auto-reconcile marketplace entries in background (non-blocking)
-    // Ensures catalogs are indexed after deployments or schema fixes
-    // Runs after server starts to avoid blocking container health checks
-    const reconcileMarketplaceOnStartup = async () => {
-      try {
-        const { startMarketplaceReconciliation } = await import('./services/marketplaceService.ts');
-        startMarketplaceReconciliation();
-        log.info('Marketplace reconciliation scheduled on startup');
-      } catch (err) {
-        log.warn('Marketplace startup reconciliation failed (non-critical)', {
-          error: err,
-        });
-      }
-    };
-
-    // Start reconciliation in background after server is listening
-    Promise.resolve()
-      .then(() => reconcileMarketplaceOnStartup())
-      .catch(() => {
-        // Catch-all, shouldn't happen but prevents unhandled rejections
-      });
-
     server = app.listen(PORT, '0.0.0.0', () => {
       log.info(`TMDB Discover+ running at http://0.0.0.0:${PORT}`);
       log.info(`Configure at http://localhost:${PORT}/configure`);

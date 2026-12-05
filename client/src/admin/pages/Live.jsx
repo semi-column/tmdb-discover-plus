@@ -1,19 +1,33 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { openLiveStream } from '../api.js';
+import { useLogHistory } from '../hooks.js';
 import { EMPTY_LOG_FILTERS } from '../filters.js';
-import { Badge, Panel } from '../components/ui.jsx';
+import { Badge, ErrorNote, Panel } from '../components/ui.jsx';
 import { LogFilters, LogTerminal } from '../components/LogTerminal.jsx';
 import { fmtMs, statusTone } from '../format.js';
 
 const MAX_ROWS = 500;
 
-function mergeRows(items, current) {
+function mergeRows(items, current, limit = MAX_ROWS) {
   return [...new Map([...items, ...current].map((row) => [JSON.stringify(row), row])).values()]
     .sort((a, b) => b.ts - a.ts)
-    .slice(0, MAX_ROWS);
+    .slice(0, limit);
 }
 
-export function Live({ onOpenTrace, meta }) {
+function logKey(row) {
+  return JSON.stringify([
+    new Date(row.ts).getTime(),
+    row.level,
+    row.context,
+    row.message,
+    row.requestId || row.request_id || '',
+    row.instance || '',
+    row.route || '',
+    row.data || null,
+  ]);
+}
+
+export function Live({ onOpenTrace, meta, rangeParams = { range: '24h' } }) {
   const [rows, setRows] = useState([]);
   const [logs, setLogs] = useState([]);
   const [gap, setGap] = useState('');
@@ -26,6 +40,7 @@ export function Live({ onOpenTrace, meta }) {
   const pausedRef = useRef(paused);
   const queueRef = useRef([]);
   const logQueueRef = useRef([]);
+  const history = useLogHistory(rangeParams, logFilters, { enabled: view === 'logs', paused });
 
   useEffect(() => {
     pausedRef.current = paused;
@@ -38,7 +53,7 @@ export function Live({ onOpenTrace, meta }) {
     if (!paused && logQueueRef.current.length) {
       const queued = logQueueRef.current;
       logQueueRef.current = [];
-      setLogs((current) => mergeRows(queued, current));
+      setLogs((current) => mergeRows(queued, current, Infinity));
       setQueuedCount(0);
     }
   }, [paused]);
@@ -62,14 +77,14 @@ export function Live({ onOpenTrace, meta }) {
             setRows((r) => mergeRows(newest, r));
           }
         },
-        onLogBacklog: (items) => setLogs((current) => mergeRows(items, current)),
+        onLogBacklog: (items) => setLogs((current) => mergeRows(items, current, Infinity)),
         onLogs: (items) => {
           if (pausedRef.current) {
             if (logQueueRef.current.length + items.length > MAX_ROWS)
               setGap('Paused log buffer filled. Check application-log history for earlier events.');
             logQueueRef.current = mergeRows(items, logQueueRef.current);
             setQueuedCount(queueRef.current.length + logQueueRef.current.length);
-          } else setLogs((current) => mergeRows(items, current));
+          } else setLogs((current) => mergeRows(items, current, Infinity));
         },
         onGap: setGap,
         onError: () => {
@@ -103,14 +118,17 @@ export function Live({ onOpenTrace, meta }) {
   }, [rows, filter]);
   const visibleLogs = useMemo(() => {
     const text = logFilters.q.toLowerCase();
-    return logs.filter(
-      (row) =>
-        (!logFilters.level || row.level === logFilters.level) &&
-        (!logFilters.context || row.context === logFilters.context) &&
-        (!logFilters.requestId || row.requestId === logFilters.requestId) &&
-        (!text || `${row.context} ${row.message}`.toLowerCase().includes(text))
-    );
-  }, [logs, logFilters]);
+    const stored = new Set(history.rows.map(logKey));
+    return [...history.rows, ...logs.filter((row) => !stored.has(logKey(row)))]
+      .filter(
+        (row) =>
+          (!logFilters.level || row.level === logFilters.level) &&
+          (!logFilters.context || row.context === logFilters.context) &&
+          (!logFilters.requestId || (row.requestId || row.request_id) === logFilters.requestId) &&
+          (!text || `${row.context} ${row.message}`.toLowerCase().includes(text))
+      )
+      .sort((a, b) => new Date(b.ts) - new Date(a.ts));
+  }, [logs, history.rows, logFilters]);
   return (
     <Panel
       title={
@@ -169,7 +187,8 @@ export function Live({ onOpenTrace, meta }) {
       <p className="adm-muted">
         {view === 'requests' ? 'Requests' : 'Application logs'}{' '}
         {meta?.capabilities?.sharedLive ? 'from all instances' : 'on this instance'}· streamed in
-        batches every ~5s · last 500 events
+        batches every ~5s ·{' '}
+        {view === 'requests' ? 'last 500 requests' : 'scroll up to load retained log history'}
       </p>
       {gap && (
         <p role="status" className="adm-muted">
@@ -178,9 +197,14 @@ export function Live({ onOpenTrace, meta }) {
       )}
       {view === 'logs' ? (
         <>
+          <ErrorNote error={history.error} />
           <LogFilters value={logFilters} onApply={setLogFilters} />
           <LogTerminal
+            key={JSON.stringify(logFilters)}
             rows={visibleLogs}
+            onLoadOlder={history.loadOlder}
+            hasOlder={history.hasOlder}
+            loadingOlder={history.loadingOlder}
             onOpenTrace={onOpenTrace}
             empty={logs.length ? 'No logs match these filters.' : 'No log events received yet.'}
           />

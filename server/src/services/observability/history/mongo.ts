@@ -143,6 +143,7 @@ export class MongoHistory implements HistoryStore {
       this.coll(C.errorEvents).createIndex({ request_id: 1 }),
       this.coll(C.appLogs).createIndex({ request_id: 1, ts: 1 }),
       this.coll(C.appLogs).createIndex({ context: 1, ts: -1 }),
+      this.coll(C.appLogs).createIndex({ ts: -1, _id: -1 }),
     ]);
   }
 
@@ -320,6 +321,22 @@ export class MongoHistory implements HistoryStore {
 
   async listLogs(range: TimeRange, filter: AppLogFilter, limit: number) {
     const query: Doc = { ts: { $gte: new Date(range.from), $lte: new Date(range.to) } };
+    const order = filter.direction === 'newer' ? 1 : -1;
+    if (filter.cursor) {
+      if (!/^[a-f0-9]{24}$/.test(filter.cursor.id)) throw new RangeError('Invalid log cursor');
+      const op = order === 1 ? '$gt' : '$lt';
+      query.$and = [
+        {
+          $or: [
+            { ts: { [op]: filter.cursor.ts } },
+            {
+              ts: filter.cursor.ts,
+              _id: { [op]: new mongoose.mongo.ObjectId(filter.cursor.id) },
+            },
+          ],
+        },
+      ];
+    }
     if (filter.level) query.level = filter.level;
     if (filter.context) query.context = filter.context;
     if (filter.requestId) query.request_id = filter.requestId;
@@ -329,11 +346,12 @@ export class MongoHistory implements HistoryStore {
         { context: { $regex: escapeRegex(filter.q), $options: 'i' } },
       ];
     }
-    return this.coll(C.appLogs)
-      .find(query, { projection: { _id: 0 } })
-      .sort({ ts: -1 })
+    const rows = await this.coll(C.appLogs)
+      .find(query)
+      .sort({ ts: order, _id: order })
       .limit(limit)
       .toArray();
+    return rows.map(({ _id, ...row }) => ({ ...row, id: String(_id) }));
   }
 
   async insertSystem(samples: SystemSample[]): Promise<void> {

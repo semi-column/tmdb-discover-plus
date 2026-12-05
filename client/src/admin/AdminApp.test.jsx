@@ -20,8 +20,6 @@ vi.mock('./api.js', () => ({
     usage: vi.fn(),
     errors: vi.fn(),
     logs: vi.fn(),
-    logging: vi.fn(),
-    setDebugLogging: vi.fn(),
     errorGroup: vi.fn(),
     trace: vi.fn(),
   },
@@ -148,9 +146,7 @@ beforeEach(() => {
   });
   adminApi.usage.mockResolvedValue({ traffic: null, business: null });
   adminApi.errors.mockResolvedValue({ groups: [] });
-  adminApi.logs.mockResolvedValue({ rows: [] });
-  adminApi.logging.mockResolvedValue({ debugEnabled: false });
-  adminApi.setDebugLogging.mockResolvedValue({ debugEnabled: true });
+  adminApi.logs.mockResolvedValue({ rows: [], range: { from: 0, to: Date.now() } });
   adminApi.errorGroup.mockResolvedValue({
     group: { ...log, status: 'open', count: 10 },
     routes: [{ route: requestRow.route, count: 10 }],
@@ -161,8 +157,10 @@ beforeEach(() => {
 it('searches stored application logs and opens their linked request trace', async () => {
   window.location.hash = '/logs?range=24h';
   adminApi.logs.mockResolvedValue({
+    range: { from: 0, to: Date.now() },
     rows: [
       {
+        id: '1',
         ts: requestRow.ts,
         level: 'info',
         context: 'catalog',
@@ -181,6 +179,7 @@ it('searches stored application logs and opens their linked request trace', asyn
   expect(terminal).toHaveTextContent('[INFO] [catalog] cache miss');
   expect(terminal).toHaveTextContent('route=/catalog instance=i1 request=request-1');
   expect(terminal).toHaveTextContent('{"cache":"memory"}');
+  expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText('Level'), { target: { value: 'info' } });
   await waitFor(() =>
     expect(adminApi.logs).toHaveBeenLastCalledWith(expect.objectContaining({ level: 'info' }))

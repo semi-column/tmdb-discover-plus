@@ -333,20 +333,21 @@ See [environment settings](environment.md) for instance-level source options.
 
 ## Marketplace
 
-| Method | Path                                | Auth            |
-| ------ | ----------------------------------- | --------------- |
-| GET    | `/api/marketplace/search`           | Optional bearer |
-| GET    | `/api/marketplace/:id`              | Optional bearer |
-| POST   | `/api/marketplace/reconcile`        | `requireAuth`   |
-| GET    | `/api/marketplace/reconcile/status` | `requireAuth`   |
-| POST   | `/api/marketplace/publish`          | `requireAuth`   |
-| POST   | `/api/marketplace/:id/unpublish`    | `requireAuth`   |
-| POST   | `/api/marketplace/:id/install`      | `requireAuth`   |
-| POST   | `/api/marketplace/:id/like`         | `requireAuth`   |
-| DELETE | `/api/marketplace/:id/like`         | `requireAuth`   |
+| Method | Path                             | Auth            |
+| ------ | -------------------------------- | --------------- |
+| GET    | `/api/marketplace/search`        | Optional bearer |
+| GET    | `/api/marketplace/:id`           | Optional bearer |
+| POST   | `/api/marketplace/publish`       | `requireAuth`   |
+| POST   | `/api/marketplace/:id/unpublish` | `requireAuth`   |
+| POST   | `/api/marketplace/:id/install`   | `requireAuth`   |
+| POST   | `/api/marketplace/:id/like`      | `requireAuth`   |
+| DELETE | `/api/marketplace/:id/like`      | `requireAuth`   |
 
 Authenticated operations also enforce their applicable ownership/configuration
 checks; a valid token alone is not permission to change another user's catalog.
+
+Marketplace entries are synchronized when configurations are saved or deleted.
+Startup does not run a full-config reconciliation scan.
 
 ## Stremio Addon Protocol
 

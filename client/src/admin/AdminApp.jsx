@@ -179,7 +179,7 @@ function Dashboard({ onLogout }) {
     security: <Security />,
   }[page] ?? <Overview {...pageProps} />;
 
-  const showRange = !['live', 'diagnostics', 'security'].includes(page);
+  const showRange = !['diagnostics', 'security'].includes(page);
   const sharedFilters = FILTERED_PAGES.has(page) ? pickFilters(params) : {};
   const linkQuery = (id) => {
     const query = new URLSearchParams({

@@ -23,6 +23,27 @@ export interface AppLogFilter {
   context?: string;
   q?: string;
   requestId?: string;
+  cursor?: { ts: Date; id: string };
+  direction?: 'older' | 'newer';
+}
+
+export function parseLogCursor(raw: unknown): AppLogFilter['cursor'] {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || raw.length > 80) throw new RangeError('Invalid log cursor');
+  const [timestamp, id, extra] = raw.split('|');
+  const ts = new Date(timestamp);
+  if (
+    extra !== undefined ||
+    !Number.isFinite(ts.getTime()) ||
+    !/^(?:[1-9]\d{0,18}|[a-f0-9]{24})$/.test(id ?? '') ||
+    (id.length < 24 && BigInt(id) > 9223372036854775807n)
+  )
+    throw new RangeError('Invalid log cursor');
+  return { ts, id };
+}
+
+export function encodeLogCursor(row: Record<string, unknown>): string {
+  return `${new Date(row.ts as string | Date).toISOString()}|${row.id}`;
 }
 
 export type ExcludableColumn =
