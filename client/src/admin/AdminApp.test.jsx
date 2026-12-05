@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { AdminApp } from './AdminApp.jsx';
 import { adminApi } from './api.js';
@@ -176,11 +176,47 @@ it('searches stored application logs and opens their linked request trace', asyn
   });
   render(<AdminApp />);
 
+  const terminal = await screen.findByRole('region', { name: 'Log output' });
+  expect(within(terminal).queryByRole('table')).not.toBeInTheDocument();
+  expect(terminal).toHaveTextContent('[INFO] [catalog] cache miss');
+  expect(terminal).toHaveTextContent('route=/catalog instance=i1 request=request-1');
+  expect(terminal).toHaveTextContent('{"cache":"memory"}');
+  fireEvent.change(screen.getByLabelText('Level'), { target: { value: 'info' } });
+  await waitFor(() =>
+    expect(adminApi.logs).toHaveBeenLastCalledWith(expect.objectContaining({ level: 'info' }))
+  );
+  fireEvent.change(screen.getByLabelText('Search logs'), { target: { value: ' cache ' } });
+  fireEvent.change(screen.getByLabelText('Context (exact)'), { target: { value: ' catalog ' } });
+  fireEvent.change(screen.getByLabelText('Request ID'), { target: { value: ' request-1 ' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+  await waitFor(() =>
+    expect(adminApi.logs).toHaveBeenLastCalledWith({
+      range: '24h',
+      level: 'info',
+      q: 'cache',
+      context: 'catalog',
+      requestId: 'request-1',
+      limit: 500,
+    })
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+  await waitFor(() => expect(adminApi.logs).toHaveBeenLastCalledWith({ range: '24h', limit: 500 }));
+  expect(screen.getByLabelText('Search logs')).toHaveValue('');
+  expect(screen.getByLabelText('Level')).toHaveValue('');
   fireEvent.click(await screen.findByRole('button', { name: 'cache miss' }));
   expect(await screen.findByRole('dialog')).toBeInTheDocument();
   await waitFor(() =>
     expect(adminApi.logs).toHaveBeenCalledWith(expect.objectContaining({ range: '24h' }))
   );
+});
+
+it('shows log loading failures without reporting an empty result', async () => {
+  window.location.hash = '/logs?range=24h';
+  adminApi.logs.mockRejectedValue(new Error('Log search failed'));
+  render(<AdminApp />);
+
+  expect(await screen.findByText('Log search failed')).toBeInTheDocument();
+  expect(screen.queryByText('No logs in this range.')).not.toBeInTheDocument();
 });
 
 it('drills from the error rate to failed requests, a linkable trace, and the dependency endpoint', async () => {

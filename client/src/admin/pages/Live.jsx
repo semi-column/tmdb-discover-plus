@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { openLiveStream } from '../api.js';
+import { EMPTY_LOG_FILTERS } from '../filters.js';
 import { Badge, Panel } from '../components/ui.jsx';
-import { fmtMs, fmtTime, logLevelTone, statusTone } from '../format.js';
+import { LogFilters, LogTerminal } from '../components/LogTerminal.jsx';
+import { fmtMs, statusTone } from '../format.js';
 
 const MAX_ROWS = 500;
 
@@ -19,6 +21,7 @@ export function Live({ onOpenTrace, meta }) {
   const [paused, setPaused] = useState(false);
   const [status, setStatus] = useState('connecting');
   const [filter, setFilter] = useState({ text: '', errorsOnly: false, minMs: '' });
+  const [logFilters, setLogFilters] = useState(EMPTY_LOG_FILTERS);
   const [queuedCount, setQueuedCount] = useState(0);
   const pausedRef = useRef(paused);
   const queueRef = useRef([]);
@@ -98,6 +101,16 @@ export function Live({ onOpenTrace, meta }) {
             .includes(text))
     );
   }, [rows, filter]);
+  const visibleLogs = useMemo(() => {
+    const text = logFilters.q.toLowerCase();
+    return logs.filter(
+      (row) =>
+        (!logFilters.level || row.level === logFilters.level) &&
+        (!logFilters.context || row.context === logFilters.context) &&
+        (!logFilters.requestId || row.requestId === logFilters.requestId) &&
+        (!text || `${row.context} ${row.message}`.toLowerCase().includes(text))
+    );
+  }, [logs, logFilters]);
   return (
     <Panel
       title={
@@ -164,45 +177,14 @@ export function Live({ onOpenTrace, meta }) {
         </p>
       )}
       {view === 'logs' ? (
-        <div className="adm-table-wrap">
-          <table className="adm-table">
-            <thead>
-              <tr>
-                <th>Time</th>
-                <th>Level</th>
-                <th>Context</th>
-                <th>Message</th>
-                <th>Instance</th>
-              </tr>
-            </thead>
-            <tbody>
-              {logs.map((row, index) => (
-                <tr key={`${row.ts}-${index}`}>
-                  <td className="nowrap">{fmtTime(row.ts)}</td>
-                  <td>
-                    <Badge tone={logLevelTone(row.level)}>{row.level}</Badge>
-                  </td>
-                  <td className="mono">{row.context}</td>
-                  <td>
-                    {row.requestId ? (
-                      <button
-                        type="button"
-                        className="adm-link"
-                        onClick={() => onOpenTrace(row.requestId)}
-                      >
-                        {row.message}
-                      </button>
-                    ) : (
-                      row.message
-                    )}
-                  </td>
-                  <td className="mono">{row.instance}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {logs.length === 0 && <div className="adm-empty">No log events received yet.</div>}
-        </div>
+        <>
+          <LogFilters value={logFilters} onApply={setLogFilters} />
+          <LogTerminal
+            rows={visibleLogs}
+            onOpenTrace={onOpenTrace}
+            empty={logs.length ? 'No logs match these filters.' : 'No log events received yet.'}
+          />
+        </>
       ) : (
         <div className="adm-table-wrap">
           <table className="adm-table">

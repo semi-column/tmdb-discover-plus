@@ -875,6 +875,75 @@ body {
   gap: 16px;
 }
 
+.adm-log-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+  margin: 14px 0;
+}
+
+.adm-log-filter {
+  display: flex;
+  flex: 1 1 150px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.adm-log-search {
+  flex-basis: 220px;
+}
+
+.adm-log-filter .adm-input {
+  width: 100%;
+}
+
+.adm-log-terminal {
+  height: min(60vh, 640px);
+  min-height: 260px;
+  overflow: auto;
+  padding: 14px 16px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: #0c0f11;
+  color: var(--text-primary);
+  font:
+    12px/1.7 'SF Mono',
+    'Cascadia Code',
+    Menlo,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.adm-log-meta,
+.adm-log-level-debug {
+  color: var(--text-muted);
+}
+
+.adm-log-context {
+  color: #b3cae5;
+}
+
+.adm-log-level-info {
+  color: var(--success);
+}
+
+.adm-log-level-warn {
+  color: var(--warning);
+}
+
+.adm-log-level-error {
+  color: var(--error);
+}
+
+.adm-log-data {
+  color: var(--text-secondary);
+}
+
 .adm-filter {
   display: flex;
   flex-direction: column;

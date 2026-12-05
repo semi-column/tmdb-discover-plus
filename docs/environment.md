@@ -390,6 +390,10 @@ The Application logs panel stores redacted logger events alongside request
 history and links request-scoped entries into traces. All info/warn/error events
 are collected independently of the stdout `LOG_LEVEL`; stdout still respects
 that explicit setting. Startup and internal observability failures are included.
+History and live logs appear in a terminal view with message/context search and
+level, exact context and request ID filters. History searches the selected time
+range and returns at most 500 events; live filters apply to the latest 500 buffered
+events. Scroll up to pause automatic following without stopping collection.
 Admins can temporarily enable debug output for one hour; a Redis-backed live store applies the switch
 across instances, while the in-memory live store applies it only to that
 instance. The switch fails closed when Redis is unavailable and has a local

@@ -36,6 +36,8 @@ export const EXTRA_FILTERS = [
   { key: 'errorsOnly', label: 'Errors only (5xx or logged error)', type: 'flag' },
 ];
 
+export const EMPTY_LOG_FILTERS = { level: '', q: '', context: '', requestId: '' };
+
 export const notKey = (key) => `not${key[0].toUpperCase()}${key.slice(1)}`;
 
 const ALL_KEYS = [
