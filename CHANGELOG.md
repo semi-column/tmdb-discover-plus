@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.15.0](https://github.com/semi-column/tmdb-discover-plus/compare/v2.14.8...v2.15.0) (2026-12-05)
+
+
+### Features
+
+* add correlated application logs to admin observability ([01e932d](https://github.com/semi-column/tmdb-discover-plus/commit/01e932d1a2f28597dd3d6ee5726f85c0d1764b0e))
+* display application logs in a terminal ([a42483e](https://github.com/semi-column/tmdb-discover-plus/commit/a42483ea5f8c3bbc9abeaba096f04260e45dbc48))
+
+
+### Bug Fixes
+
+* improve admin log history and remove marketplace backfills ([0fb40cf](https://github.com/semi-column/tmdb-discover-plus/commit/0fb40cf9e7aac32e7161e0247c6197937d10bc4c))
+
 ## [2.14.8](https://github.com/semi-column/tmdb-discover-plus/compare/v2.14.7...v2.14.8) (2026-12-03)
 
 
